@@ -1,0 +1,103 @@
+[
+  {
+    "id": "log-1798293882538-dmuj",
+    "userId": "usr-1",
+    "userName": "SARGENTO NAVONI LEONEL",
+    "userRole": "superadmin",
+    "action": "CREATE_MEASURE",
+    "targetFileName": "Oficio TEST-PDF-001",
+    "details": "Nueva medida judicial registrada para víctima PRUEBA VICTIMA TEST (Oficio TEST-PDF-001) con Oficio PDF guardado en el servidor",
+    "timestamp": "2026-12-26T14:04:42.538Z",
+    "status": "SUCCESS"
+  },
+  {
+    "id": "log-1798293769607-etsk",
+    "userId": "usr-1788786602829",
+    "userName": "SARGENTO NAVONI LEONEL",
+    "userRole": "superadmin",
+    "action": "LOGIN",
+    "details": "Inicio de sesión exitoso: SARGENTO NAVONI LEONEL (@admin) con rol superadmin",
+    "timestamp": "2026-12-26T14:02:49.607Z",
+    "status": "SUCCESS"
+  },
+  {
+    "id": "log-1798293620038-56d6",
+    "userId": "usr-1",
+    "userName": "SARGENTO NAVONI LEONEL",
+    "userRole": "superadmin",
+    "action": "LOGOUT",
+    "details": "Sesión cerrada por SARGENTO NAVONI LEONEL (@admin)",
+    "timestamp": "2026-12-26T14:00:20.038Z",
+    "status": "SUCCESS"
+  },
+  {
+    "id": "log-1798292388501-j5lh",
+    "userId": "usr-1788786602829",
+    "userName": "SARGENTO NAVONI LEONEL",
+    "userRole": "superadmin",
+    "action": "LOGIN",
+    "details": "Inicio de sesión exitoso: SARGENTO NAVONI LEONEL (@admin) con rol superadmin",
+    "timestamp": "2026-12-26T13:39:48.501Z",
+    "status": "SUCCESS"
+  },
+  {
+    "id": "log-1798292277659-pfm5",
+    "userId": "usr-1788786602829",
+    "userName": "SARGENTO NAVONI LEONEL",
+    "userRole": "superadmin",
+    "action": "LOGIN",
+    "details": "Inicio de sesión exitoso: SARGENTO NAVONI LEONEL (@admin) con rol superadmin",
+    "timestamp": "2026-12-26T13:37:57.659Z",
+    "status": "SUCCESS"
+  },
+  {
+    "id": "log-1798292263075-7ne0",
+    "userId": "usr-1",
+    "userName": "SARGENTO NAVONI LEONEL",
+    "userRole": "superadmin",
+    "action": "LOGOUT",
+    "details": "Sesión cerrada por SARGENTO NAVONI LEONEL (@admin)",
+    "timestamp": "2026-12-26T13:37:43.075Z",
+    "status": "SUCCESS"
+  },
+  {
+    "id": "log-1798291113139-r9eg",
+    "userId": "usr-1788786602829",
+    "userName": "SARGENTO NAVONI LEONEL",
+    "userRole": "superadmin",
+    "action": "LOGIN",
+    "details": "Inicio de sesión exitoso: SARGENTO NAVONI LEONEL (@admin) con rol superadmin",
+    "timestamp": "2026-12-26T13:18:33.139Z",
+    "status": "SUCCESS"
+  },
+  {
+    "id": "log-1798291106685-qljj",
+    "userId": "usr-1",
+    "userName": "SARGENTO NAVONI LEONEL",
+    "userRole": "superadmin",
+    "action": "LOGOUT",
+    "details": "Sesión cerrada por SARGENTO NAVONI LEONEL (@admin)",
+    "timestamp": "2026-12-26T13:18:26.685Z",
+    "status": "SUCCESS"
+  },
+  {
+    "id": "log-1798290720265-m3kd",
+    "userId": "usr-1788786602829",
+    "userName": "SARGENTO NAVONI LEONEL",
+    "userRole": "superadmin",
+    "action": "LOGIN",
+    "details": "Inicio de sesión exitoso: SARGENTO NAVONI LEONEL (@admin) con rol superadmin",
+    "timestamp": "2026-12-26T13:12:00.265Z",
+    "status": "SUCCESS"
+  },
+  {
+    "id": "log-1790474524477-cu63",
+    "userId": "usr-1788786602829",
+    "userName": "SARGENTO NAVONI LEONEL",
+    "userRole": "superadmin",
+    "action": "LOGIN",
+    "details": "Inicio de sesión exitoso: SARGENTO NAVONI LEONEL (@30557) con rol superadmin",
+    "timestamp": "2026-09-27T02:02:04.477Z",
+    "status": "SUCCESS"
+  }
+]

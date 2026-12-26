@@ -1,0 +1,20 @@
+[
+  {
+    "id": "measure-pdf-med-1798293846041",
+    "name": "prueba_oficio.pdf",
+    "mimeType": "application/pdf",
+    "size": 316,
+    "createdTime": "2026-12-26T14:04:42.466Z",
+    "modifiedTime": "2026-12-26T14:04:42.466Z",
+    "category": "Medidas Judiciales",
+    "tags": [
+      "PDF Servidor",
+      "prueba_oficio.pdf"
+    ],
+    "isHostedLocal": true,
+    "serverPdfUrl": "/uploads/pdfs/1798293882438_836_prueba_oficio.pdf",
+    "description": "Archivo PDF subido y alojado en servidor policial (/uploads/pdfs).",
+    "uploadedBy": "Operador Policial",
+    "folderPath": "Servidor Policial / Documentos"
+  }
+]

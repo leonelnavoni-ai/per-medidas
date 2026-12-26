@@ -1,0 +1,30 @@
+[
+  {
+    "id": "usr-1788786602829",
+    "username": "30557",
+    "password": "NAVONI30557",
+    "name": "SARGENTO NAVONI LEONEL",
+    "email": "leonel.navoni@gmail.com",
+    "role": "superadmin",
+    "badgeNumber": "30557",
+    "department": "COMISARIA DE MINORIDAD Y VIOLENCIA FAMILIAR",
+    "status": "active",
+    "avatarUrl": "police_m2",
+    "createdAt": "2026-09-07T13:10:02.829Z",
+    "lastLogin": "2026-09-27T02:02:04.477Z"
+  },
+  {
+    "id": "usr-1",
+    "username": "admin",
+    "password": "$scrypt$11c568e704a5b340c5cb9d46d4813447$c464e40b4873b149168ce14b186fc637d8f07df4c46f8ed58227e0c8cf2baa4d",
+    "name": "SARGENTO NAVONI LEONEL",
+    "email": "leonel.navoni@gmail.com",
+    "role": "superadmin",
+    "badgeNumber": "30557",
+    "department": "COMISARIA DE MINORIDAD Y VIOLENCIA FAMILIAR",
+    "status": "active",
+    "avatarUrl": "police_m2",
+    "createdAt": "2026-01-10T08:00:00Z",
+    "lastLogin": "2026-12-26T14:02:49.595Z"
+  }
+]

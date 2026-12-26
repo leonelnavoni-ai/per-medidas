@@ -1,0 +1,28 @@
+[
+  {
+    "id": "med-1798293846041",
+    "timestamp": "26/12/2026 11:04:06",
+    "victima": "PRUEBA VICTIMA TEST",
+    "victimario": "PRUEBA DENUNCIADO TEST",
+    "tipoMedida": "Prohibición de acercamiento",
+    "nroOficio": "TEST-PDF-001",
+    "provenienteDe": "JDO FLIA",
+    "fechaDesde": "26/12/2026",
+    "fechaHasta": "26/03/2027",
+    "diasVigencia": 90,
+    "medidaReciproca": "No",
+    "observaciones": "",
+    "domicilioVictima": "",
+    "ciudadVictima": "Victoria",
+    "radioExclusionMetros": 200,
+    "domicilioVictimario": "",
+    "hasCustomPdf": true,
+    "pdfBlobUrl": "/uploads/pdfs/1798293882438_836_prueba_oficio.pdf",
+    "serverPdfUrl": "/uploads/pdfs/1798293882438_836_prueba_oficio.pdf",
+    "pdfFileName": "prueba_oficio.pdf",
+    "pdfFileSize": 316,
+    "uploadedAt": "2026-12-26T14:04:42.468Z",
+    "isOfficialRegistry": true,
+    "lastUpdated": "26/12/2026, 11:04:42"
+  }
+]
