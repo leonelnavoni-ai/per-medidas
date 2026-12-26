@@ -46,24 +46,30 @@ export function measureToDriveFile(m: JudicialMeasure): DriveFile {
   let blobUrl: string | undefined;
   let fileSize = m.pdfFileSize || 102400;
 
-  // 1. If measure has a custom uploaded PDF stored in base64, restore its local Blob URL with priority #1
-  // This guarantees 100% offline access, eliminates network latency, and avoids server rewrite/CORS issues
-  if (m.hasCustomPdf && m.pdfBase64) {
+  // 1. Prefer permanent server-stored PDF URL when available
+  if (m.serverPdfUrl) {
+    blobUrl = m.serverPdfUrl;
+  }
+
+  // 2. If no server URL and measure has a custom uploaded PDF stored in base64, restore its local Blob URL
+  if (!blobUrl && m.hasCustomPdf && m.pdfBase64) {
     try {
       const customBlob = base64ToBlob(m.pdfBase64);
-      blobUrl = URL.createObjectURL(customBlob);
-      fileSize = customBlob.size;
+      if (customBlob.size > 0) {
+        blobUrl = URL.createObjectURL(customBlob);
+        fileSize = customBlob.size;
+      }
     } catch (e) {
       console.warn('Could not restore Blob from base64:', e);
     }
   }
 
-  // 2. If no base64, check for existing server-stored PDF URL or pre-existing blob URL
-  if (!blobUrl && (m.serverPdfUrl || m.pdfBlobUrl)) {
-    blobUrl = m.serverPdfUrl || m.pdfBlobUrl;
+  // 3. Fallback to pre-existing blob URL if present
+  if (!blobUrl && m.pdfBlobUrl) {
+    blobUrl = m.pdfBlobUrl;
   }
 
-  // 3. Fallback to generated PDF template if no custom PDF or blob URL exists
+  // 4. Fallback to generated PDF template if no custom PDF or URL exists
   if (!blobUrl) {
     const pdfBlob = generateJudicialMeasurePdfBlob(m);
     blobUrl = URL.createObjectURL(pdfBlob);

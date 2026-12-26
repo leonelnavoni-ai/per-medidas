@@ -12,16 +12,42 @@ export function parseDateFlexible(str: string | undefined | null): Date | null {
   const trimmed = str.trim();
   if (!trimmed) return null;
 
-  // Format: YYYY-MM-DD
+  // Format: YYYY-MM-DD (also handles date-only ISO strings without UTC shift)
   if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(trimmed)) {
     const [y, m, d] = trimmed.split('-').map(Number);
     const date = new Date(y, m - 1, d);
-    return isNaN(date.getTime()) ? null : date;
+    if (
+      isNaN(date.getTime()) ||
+      date.getFullYear() !== y ||
+      date.getMonth() !== m - 1 ||
+      date.getDate() !== d
+    ) {
+      return null;
+    }
+    return date;
   }
 
   // Format: DD/MM/YYYY or D/M/YYYY
   if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(trimmed)) {
     const [d, m, y] = trimmed.split('/').map(Number);
+    const date = new Date(y, m - 1, d);
+    if (
+      isNaN(date.getTime()) ||
+      date.getFullYear() !== y ||
+      date.getMonth() !== m - 1 ||
+      date.getDate() !== d
+    ) {
+      return null;
+    }
+    return date;
+  }
+
+  // ISO datetime prefix fallback (treat YYYY-MM-DDT00:00:00Z cleanly in local time if midnight UTC)
+  const isoDateMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})T00:00:00(?:\.0+)?Z$/);
+  if (isoDateMatch) {
+    const y = Number(isoDateMatch[1]);
+    const m = Number(isoDateMatch[2]);
+    const d = Number(isoDateMatch[3]);
     const date = new Date(y, m - 1, d);
     return isNaN(date.getTime()) ? null : date;
   }
@@ -110,7 +136,11 @@ export function getMeasureExpirationInfo(fechaHasta?: string | null): MeasureExp
     };
   }
 
-  const upper = fechaHasta.toUpperCase().trim();
+  const upper = fechaHasta
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .trim();
   if (
     upper.includes('DURACION') ||
     upper.includes('FINALIZAR') ||

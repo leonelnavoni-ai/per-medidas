@@ -51,7 +51,7 @@ export const PwaInstallModal: React.FC<PwaInstallModalProps> = ({
               Aplicación Web Descargable (PWA)
             </span>
             <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-tight">
-              Instalar Drive PDF Explorer
+              Instalar PER-Medidas
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Acceso directo de escritorio y móvil, arranque instantáneo y visor offline.
@@ -115,7 +115,7 @@ export const PwaInstallModal: React.FC<PwaInstallModalProps> = ({
                   En Computadora (Chrome, Edge, Brave, Opera):
                 </span>
                 <span className="text-slate-500 dark:text-slate-400">
-                  Haz clic en el icono de instalación <Download className="w-3.5 h-3.5 inline mx-0.5 text-blue-500" /> en la barra de direcciones superior del navegador o en Menú ⋮ &gt; "Instalar Drive PDF Explorer".
+                  Haz clic en el icono de instalación <Download className="w-3.5 h-3.5 inline mx-0.5 text-blue-500" /> en la barra de direcciones superior del navegador o en Menú ⋮ &gt; "Instalar PER-Medidas".
                 </span>
               </div>
             </div>

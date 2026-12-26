@@ -141,10 +141,18 @@ export const OperationalMapTab: React.FC<OperationalMapTabProps> = ({
     }
   };
 
-  // Update selected measure and isolation if initialSelectedMeasure or initialSelectedMeasureId updates
+  // Update selected measure and isolation only when initial selection prop explicitly changes
+  const lastInitialIdRef = useRef<string | null>(null);
   useEffect(() => {
-    const target = initialSelectedMeasure || (initialSelectedMeasureId ? measures.find((m) => m.id === initialSelectedMeasureId) : null);
+    const incomingId = initialSelectedMeasure?.id || initialSelectedMeasureId || null;
+    if (!incomingId) {
+      lastInitialIdRef.current = null;
+      return;
+    }
+    if (lastInitialIdRef.current === incomingId) return;
+    const target = initialSelectedMeasure || measures.find((m) => m.id === incomingId) || null;
     if (target) {
+      lastInitialIdRef.current = incomingId;
       setSelectedMeasure(target);
       setOnlyShowSelected(true);
     }
@@ -196,7 +204,9 @@ export const OperationalMapTab: React.FC<OperationalMapTabProps> = ({
     return measures.map((m) => {
       const loc = resolveMeasureLocation(m);
       const exp = getMeasureExpirationInfo(m.fechaHasta);
-      const distKm = userLocation
+      const distKm = !loc.hasLocation
+        ? Number.POSITIVE_INFINITY
+        : userLocation
         ? calculateDistanceKm(userLocation.lat, userLocation.lng, loc.lat, loc.lng)
         : 0;
 
@@ -214,11 +224,11 @@ export const OperationalMapTab: React.FC<OperationalMapTabProps> = ({
       // Text search
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
-        const matchesVictima = measure.victima.toLowerCase().includes(q);
-        const matchesVictimario = measure.victimario.toLowerCase().includes(q);
-        const matchesOficio = measure.nroOficio.toLowerCase().includes(q);
-        const matchesDir = loc.direccion.toLowerCase().includes(q);
-        const matchesCiudad = loc.ciudad.toLowerCase().includes(q);
+        const matchesVictima = (measure.victima || '').toLowerCase().includes(q);
+        const matchesVictimario = (measure.victimario || '').toLowerCase().includes(q);
+        const matchesOficio = (measure.nroOficio || '').toLowerCase().includes(q);
+        const matchesDir = (loc.direccion || '').toLowerCase().includes(q);
+        const matchesCiudad = (loc.ciudad || '').toLowerCase().includes(q);
         if (!matchesVictima && !matchesVictimario && !matchesOficio && !matchesDir && !matchesCiudad) {
           return false;
         }
@@ -231,11 +241,11 @@ export const OperationalMapTab: React.FC<OperationalMapTabProps> = ({
       if (statusFilter === 'proximas' && !exp.isExpiringSoon) {
         return false;
       }
-      if (statusFilter === 'exclusion' && !measure.tipoMedida.toLowerCase().includes('exclus')) {
+      if (statusFilter === 'exclusion' && !(measure.tipoMedida || '').toLowerCase().includes('exclus')) {
         return false;
       }
 
-      // Distance filter
+      // Distance filter (unlocated measures have Infinity distance and won't falsely match)
       if (distanceFilter === '3km' && distanceKm > 3) return false;
       if (distanceFilter === '5km' && distanceKm > 5) return false;
       if (distanceFilter === '10km' && distanceKm > 10) return false;
@@ -331,6 +341,36 @@ export const OperationalMapTab: React.FC<OperationalMapTabProps> = ({
     };
   }, [selectedMeasure, userLocation, roadRoute]);
 
+  const escapePopupHtml = (val: unknown): string =>
+    String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  // Destroy Leaflet map cleanly when leaving interactive mode or unmounting
+  useEffect(() => {
+    if (viewMode !== 'interactive' && mapInstanceRef.current) {
+      mapInstanceRef.current.remove();
+      mapInstanceRef.current = null;
+      markersLayerRef.current = null;
+      officerMarkerRef.current = null;
+      routeLayerRef.current = null;
+      routeGlowLayerRef.current = null;
+      circleLayerRef.current = null;
+    }
+  }, [viewMode]);
+
+  useEffect(() => {
+    return () => {
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+      }
+    };
+  }, []);
+
   // Initialize and update Leaflet Map
   useEffect(() => {
     if (viewMode !== 'interactive') return;
@@ -410,7 +450,7 @@ export const OperationalMapTab: React.FC<OperationalMapTabProps> = ({
           <div class="text-xs p-1">
             <strong class="text-blue-600 block text-sm">Mi Posición Actual</strong>
             <span>Dotación Policial / Móvil de Guardia</span>
-            ${gpsAccuracy ? `<div class="text-[10px] text-gray-500 mt-1">Precisión GPS: ±${gpsAccuracy} m</div>` : ''}
+            ${gpsAccuracy ? `<div class="text-[10px] text-gray-500 mt-1">Precisión GPS: ±${escapePopupHtml(gpsAccuracy)} m</div>` : ''}
           </div>
         `);
     }
@@ -449,11 +489,11 @@ export const OperationalMapTab: React.FC<OperationalMapTabProps> = ({
 
         destMarker.bindPopup(`
           <div class="p-1.5 text-xs max-w-xs space-y-1">
-            <div class="font-extrabold text-sm text-slate-900">${selectedMeasure.victima}</div>
-            <div class="text-[11px] text-slate-600"><strong>Domicilio Protegido:</strong> ${loc.direccion}, ${loc.ciudad}</div>
-            <div class="text-[11px] text-rose-600 font-bold"><strong>Radio de Exclusión:</strong> ${loc.radioMetros} metros</div>
-            <div class="text-[11px] text-slate-600"><strong>Oficio N°:</strong> ${selectedMeasure.nroOficio} (${selectedMeasure.provenienteDe})</div>
-            <div class="text-[11px] text-slate-600"><strong>Denunciado:</strong> ${selectedMeasure.victimario}</div>
+            <div class="font-extrabold text-sm text-slate-900">${escapePopupHtml(selectedMeasure.victima)}</div>
+            <div class="text-[11px] text-slate-600"><strong>Domicilio Protegido:</strong> ${escapePopupHtml(loc.direccion)}, ${escapePopupHtml(loc.ciudad)}</div>
+            <div class="text-[11px] text-rose-600 font-bold"><strong>Radio de Exclusión:</strong> ${escapePopupHtml(loc.radioMetros)} metros</div>
+            <div class="text-[11px] text-slate-600"><strong>Oficio N°:</strong> ${escapePopupHtml(selectedMeasure.nroOficio)} (${escapePopupHtml(selectedMeasure.provenienteDe)})</div>
+            <div class="text-[11px] text-slate-600"><strong>Denunciado:</strong> ${escapePopupHtml(selectedMeasure.victimario)}</div>
           </div>
         `).openPopup();
 
@@ -544,14 +584,14 @@ export const OperationalMapTab: React.FC<OperationalMapTabProps> = ({
           setSelectedMeasure(measure);
         });
 
-        // Bind concise popup
+        // Bind concise popup (escaped against XSS)
         marker.bindPopup(`
           <div class="p-1 text-xs max-w-xs space-y-1">
-            <div class="font-extrabold text-sm text-slate-900">${measure.victima}</div>
-            <div class="text-[11px] text-slate-600"><strong>Medida:</strong> ${measure.tipoMedida}</div>
-            <div class="text-[11px] text-slate-600"><strong>Domicilio:</strong> ${loc.direccion}, ${loc.ciudad}</div>
-            <div class="text-[11px] text-slate-600"><strong>Radio:</strong> ${loc.radioMetros} metros</div>
-            <div class="text-[10px] font-mono text-slate-500">Oficio N° ${measure.nroOficio} (${measure.provenienteDe})</div>
+            <div class="font-extrabold text-sm text-slate-900">${escapePopupHtml(measure.victima)}</div>
+            <div class="text-[11px] text-slate-600"><strong>Medida:</strong> ${escapePopupHtml(measure.tipoMedida)}</div>
+            <div class="text-[11px] text-slate-600"><strong>Domicilio:</strong> ${escapePopupHtml(loc.direccion)}, ${escapePopupHtml(loc.ciudad)}</div>
+            <div class="text-[11px] text-slate-600"><strong>Radio:</strong> ${escapePopupHtml(loc.radioMetros)} metros</div>
+            <div class="text-[10px] font-mono text-slate-500">Oficio N° ${escapePopupHtml(measure.nroOficio)} (${escapePopupHtml(measure.provenienteDe)})</div>
           </div>
         `);
       });

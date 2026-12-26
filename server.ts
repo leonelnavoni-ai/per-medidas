@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
 import multer from 'multer';
@@ -44,12 +45,17 @@ function readJsonFile<T>(filePath: string, fallback: T): T {
   return fallback;
 }
 
-// Helper to safely write JSON files
+// Helper to safely and atomically write JSON files
 function writeJsonFile<T>(filePath: string, data: T): void {
+  const tmpPath = `${filePath}.tmp.${Date.now()}.${Math.floor(Math.random() * 10000)}`;
   try {
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
+    fs.renameSync(tmpPath, filePath);
   } catch (err) {
     console.error(`Error writing ${filePath}:`, err);
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
   }
 }
 
@@ -73,25 +79,385 @@ if (!fs.existsSync(MEMOS_FILE)) {
   writeJsonFile(MEMOS_FILE, []);
 }
 
+// ==========================================
+// AUTHENTICATION, SESSIONS & PASSWORD HASHING
+// ==========================================
+const SESSION_SECRET_FILE = path.join(DATA_DIR, 'session.secret');
+const SESSION_TTL_SECONDS = 60 * 60 * 24; // 24 hours
+const SESSION_COOKIE_NAME = 'per_session';
+
+function getSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
+    return process.env.SESSION_SECRET;
+  }
+  try {
+    if (fs.existsSync(SESSION_SECRET_FILE)) {
+      const existing = fs.readFileSync(SESSION_SECRET_FILE, 'utf-8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(SESSION_SECRET_FILE, generated, { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const SESSION_SECRET = getSessionSecret();
+
+function base64UrlEncode(input: Buffer | string): string {
+  return Buffer.from(input).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function base64UrlDecode(input: string): string {
+  const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
+  return Buffer.from(padded, 'base64').toString('utf-8');
+}
+
+interface SessionPayload {
+  uid: string;
+  usr: string;
+  role: string;
+  name: string;
+  badge?: string;
+  exp: number;
+}
+
+function createSessionToken(user: UserProfile): string {
+  const payload: SessionPayload = {
+    uid: user.id,
+    usr: user.username || user.badgeNumber || user.email || user.id,
+    role: user.role,
+    name: user.name,
+    badge: user.badgeNumber || '',
+    exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
+  };
+  const encodedPayload = base64UrlEncode(JSON.stringify(payload));
+  const sig = base64UrlEncode(crypto.createHmac('sha256', SESSION_SECRET).update(encodedPayload).digest());
+  return `${encodedPayload}.${sig}`;
+}
+
+function verifySessionToken(token?: string | null): SessionPayload | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.trim().split('.');
+  if (parts.length !== 2) return null;
+  const [encodedPayload, sig] = parts;
+  const expectedSig = base64UrlEncode(crypto.createHmac('sha256', SESSION_SECRET).update(encodedPayload).digest());
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const payload = JSON.parse(base64UrlDecode(encodedPayload)) as SessionPayload;
+    if (!payload?.uid || !payload?.exp || payload.exp < Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(cookieHeader?: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  cookieHeader.split(';').forEach((part) => {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) return;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  });
+  return out;
+}
+
+function extractTokenFromReq(req: express.Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
+    const tok = authHeader.slice(7).trim();
+    if (tok) return tok;
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  if (cookies[SESSION_COOKIE_NAME]) {
+    return cookies[SESSION_COOKIE_NAME];
+  }
+  return null;
+}
+
+function setSessionCookie(res: express.Response, token: string): void {
+  const isProd = process.env.NODE_ENV === 'production';
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${SESSION_TTL_SECONDS}`,
+  ];
+  if (isProd) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(res: express.Response): void {
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+}
+
+function isHashedPassword(stored: string): boolean {
+  return (
+    stored.startsWith('$scrypt$') ||
+    stored.startsWith('$2y$') ||
+    stored.startsWith('$2a$') ||
+    stored.startsWith('$2b$') ||
+    stored.startsWith('$argon2')
+  );
+}
+
+function hashPasswordNode(plain: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(plain, salt, 32).toString('hex');
+  return `$scrypt$${salt}$${derived}`;
+}
+
+function verifyPasswordNode(plain: string, stored: string): boolean {
+  if (!plain || !stored) return false;
+  if (stored.startsWith('$scrypt$')) {
+    const parts = stored.split('$');
+    if (parts.length !== 4) return false;
+    const [, , salt, expectedHex] = parts;
+    const derived = crypto.scryptSync(plain, salt, 32);
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  }
+  if (stored.startsWith('$2y$') || stored.startsWith('$2a$') || stored.startsWith('$2b$') || stored.startsWith('$argon2')) {
+    return false;
+  }
+  const a = Buffer.from(plain, 'utf-8');
+  const b = Buffer.from(stored, 'utf-8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function sanitizeUser(u: UserProfile): Omit<UserProfile, 'password'> {
+  const { password: _omitted, ...safe } = u;
+  return safe;
+}
+
+function getAuthenticatedUser(req: express.Request): { session: SessionPayload; user: UserProfile } | null {
+  const session = verifySessionToken(extractTokenFromReq(req));
+  if (!session) return null;
+  const users = readJsonFile<UserProfile[]>(USERS_FILE, INITIAL_USERS);
+  const user = users.find((u) => u.id === session.uid);
+  if (!user || user.status === 'inactive') return null;
+  return { session, user };
+}
+
+function requireAuth(req: express.Request, res: express.Response): { session: SessionPayload; user: UserProfile } | null {
+  const ctx = getAuthenticatedUser(req);
+  if (!ctx) {
+    res.status(401).json({
+      error: 'Sesión requerida o expirada. Iniciá sesión nuevamente.',
+      code: 'AUTH_REQUIRED',
+    });
+    return null;
+  }
+  return ctx;
+}
+
+function requireAdmin(req: express.Request, res: express.Response): { session: SessionPayload; user: UserProfile } | null {
+  const ctx = requireAuth(req, res);
+  if (!ctx) return null;
+  if (ctx.user.role !== 'superadmin' && ctx.user.role !== 'admin') {
+    res.status(403).json({
+      error: 'Permisos insuficientes: se requiere rol Administrador.',
+      code: 'FORBIDDEN',
+    });
+    return null;
+  }
+  return ctx;
+}
+
+function userCanEditMeasures(user: UserProfile): boolean {
+  return user.role === 'superadmin' || user.role === 'admin' || user.role === 'editor';
+}
+
+function userCanDeleteMeasures(user: UserProfile): boolean {
+  if (user.role === 'superadmin' || user.role === 'admin') return true;
+  return Boolean(user.customPermissions?.canDelete);
+}
+
+// Helper to build a valid PDF 1.4 binary string with exact UTF-8 byte offsets in xref
+function buildValidPdf14(contentStream: string): string {
+  const streamBytes = Buffer.byteLength(contentStream, 'utf8');
+  const header = '%PDF-1.4\n';
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>\nendobj\n',
+    `4 0 obj\n<< /Length ${streamBytes} >>\nstream\n${contentStream}\nendstream\nendobj\n`,
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n',
+    '6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+  ];
+
+  let body = header;
+  const offsets: number[] = [0];
+  for (const obj of objects) {
+    offsets.push(Buffer.byteLength(body, 'utf8'));
+    body += obj;
+  }
+
+  const xrefOffset = Buffer.byteLength(body, 'utf8');
+  const xrefEntries = [
+    '0000000000 65535 f ',
+    ...offsets.slice(1).map((off) => `${String(off).padStart(10, '0')} 00000 n `),
+  ].join('\n');
+
+  return `${body}xref\n0 ${objects.length + 1}\n${xrefEntries}\ntrailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+}
+
+// Helper to safely extract a PDF filename without path traversal
+function extractSafePdfFileName(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  let decoded = raw.trim();
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // Keep original string if malformed percent-encoding
+  }
+  const withoutQuery = decoded.split('?')[0].split('#')[0];
+  const base = path.basename(withoutQuery).replace(/[\r\n"]/g, '');
+  if (!base || base === '.' || base === '..') return '';
+  return base;
+}
+
+// Helper to check if a file begins with the %PDF magic bytes
+function hasPdfMagicBytes(filePath: string): boolean {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(5);
+    const bytesRead = fs.readSync(fd, buf, 0, 5, 0);
+    fs.closeSync(fd);
+    return bytesRead >= 4 && buf.subarray(0, 4).toString('ascii') === '%PDF';
+  } catch {
+    return false;
+  }
+}
+
+// Helper to delete a physical PDF from both upload directories and documents.json if no remaining measure uses it
+function deletePdfFileIfUnused(
+  fileUrlOrName: string | undefined | null,
+  remainingMeasures: JudicialMeasure[]
+): boolean {
+  const fileName = extractSafePdfFileName(fileUrlOrName);
+  if (!fileName) return false;
+
+  const isStillUsed = remainingMeasures.some((m) => {
+    const mUrlFile = extractSafePdfFileName(m.serverPdfUrl);
+    const mPdfName = extractSafePdfFileName(m.pdfFileName);
+    return (mUrlFile && mUrlFile === fileName) || (mPdfName && mPdfName === fileName);
+  });
+
+  if (isStillUsed) {
+    console.log(`[PDF Cleanup] Archivo ${fileName} conservado porque otra medida aún lo referencia.`);
+    return false;
+  }
+
+  let deletedAny = false;
+  const candidatePaths = [
+    path.join(PDF_UPLOADS_DIR, fileName),
+    path.join(PUBLIC_UPLOADS_DIR, fileName),
+  ];
+
+  for (const targetPath of candidatePaths) {
+    const resolvedDir = path.dirname(path.resolve(targetPath));
+    if (
+      resolvedDir !== path.resolve(PDF_UPLOADS_DIR) &&
+      resolvedDir !== path.resolve(PUBLIC_UPLOADS_DIR)
+    ) {
+      continue;
+    }
+    try {
+      if (fs.existsSync(targetPath) && fs.statSync(targetPath).isFile()) {
+        fs.unlinkSync(targetPath);
+        deletedAny = true;
+        console.log(`[PDF Cleanup] Archivo físico eliminado: ${targetPath}`);
+      }
+    } catch (unlinkErr) {
+      console.warn(`[PDF Cleanup] No se pudo eliminar ${targetPath}:`, unlinkErr);
+    }
+  }
+
+  // Also remove corresponding entries from documents.json
+  try {
+    const docs = readJsonFile<DriveFile[]>(DOCUMENTS_FILE, []);
+    const nextDocs = docs.filter((d) => {
+      const docUrlFile = extractSafePdfFileName(d.serverPdfUrl || (d as any).fileUrl);
+      return docUrlFile !== fileName;
+    });
+    if (nextDocs.length !== docs.length) {
+      writeJsonFile(DOCUMENTS_FILE, nextDocs);
+    }
+  } catch (docErr) {
+    console.warn('[PDF Cleanup] Error al limpiar documents.json:', docErr);
+  }
+
+  return deletedAny;
+}
+
+// Helper to delete all PDF files associated with a list of removed measures
+function deletePdfsForMeasures(
+  removedMeasures: JudicialMeasure[],
+  remainingMeasures: JudicialMeasure[],
+  extraHint?: { serverPdfUrl?: string; pdfFileName?: string }
+): number {
+  const candidates = new Set<string>();
+  for (const m of removedMeasures) {
+    if (m.serverPdfUrl) candidates.add(m.serverPdfUrl);
+    if (m.pdfFileName) candidates.add(m.pdfFileName);
+  }
+  if (extraHint?.serverPdfUrl) candidates.add(extraHint.serverPdfUrl);
+  if (extraHint?.pdfFileName) candidates.add(extraHint.pdfFileName);
+
+  let deletedCount = 0;
+  for (const ref of candidates) {
+    if (deletePdfFileIfUnused(ref, remainingMeasures)) {
+      deletedCount++;
+    }
+  }
+  return deletedCount;
+}
+
 // Multer Storage Configuration for PDF Uploads
+const MAX_PDF_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB max
+
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
+    if (!fs.existsSync(PDF_UPLOADS_DIR)) {
+      fs.mkdirSync(PDF_UPLOADS_DIR, { recursive: true });
+    }
     cb(null, PDF_UPLOADS_DIR);
   },
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase() || '.pdf';
+    const rawName = file.originalname || 'documento.pdf';
+    const ext = path.extname(rawName).toLowerCase() === '.pdf' ? '.pdf' : '.pdf';
     const baseName = path
-      .basename(file.originalname, ext)
+      .basename(rawName, path.extname(rawName))
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
       .replace(/[^a-zA-Z0-9_\-]/g, '_')
-      .substring(0, 60);
-    const uniqueName = `${Date.now()}_${baseName}${ext}`;
+      .substring(0, 60) || 'oficio';
+    const uniqueName = `${Date.now()}_${Math.floor(Math.random() * 1000)}_${baseName}${ext}`;
     cb(null, uniqueName);
   },
 });
 
 const upload = multer({
   storage,
-  limits: { fileSize: 100 * 1024 * 1024 }, // 100 MB max
+  limits: { fileSize: MAX_PDF_SIZE_BYTES },
   fileFilter: (_req, file, cb) => {
     if (file.mimetype === 'application/pdf' || file.originalname.toLowerCase().endsWith('.pdf')) {
       cb(null, true);
@@ -146,69 +512,149 @@ async function startServer() {
     });
   });
 
-  // 2. Upload PDF to server storage
+  // 2. Upload PDF to server storage (with explicit JSON error handling for multer)
   const handlePdfUpload = (req: any, res: any) => {
-    try {
-      if (!req.file) {
-        res.status(400).json({ error: 'No se envió ningún archivo PDF válido' });
+    const authCtx = requireAuth(req, res);
+    if (!authCtx) return;
+    if (!userCanEditMeasures(authCtx.user)) {
+      res.status(403).json({ error: 'Permisos insuficientes para subir archivos PDF.', code: 'FORBIDDEN' });
+      return;
+    }
+    upload.single('pdf')(req, res, (uploadErr: any) => {
+      if (uploadErr) {
+        if (uploadErr instanceof multer.MulterError) {
+          if (uploadErr.code === 'LIMIT_FILE_SIZE') {
+            res.status(413).json({
+              error: 'El archivo PDF supera el límite máximo permitido de 50 MB.',
+            });
+            return;
+          }
+          res.status(400).json({ error: `Error al recibir archivo: ${uploadErr.message}` });
+          return;
+        }
+        res.status(400).json({ error: uploadErr.message || 'Archivo PDF inválido' });
         return;
       }
 
-      // Copy file to public uploads dir as well for static serving consistency
-      const publicCopyPath = path.join(PUBLIC_UPLOADS_DIR, req.file.filename);
       try {
-        fs.copyFileSync(req.file.path, publicCopyPath);
-      } catch (copyErr) {
-        console.warn('Could not copy to public uploads dir:', copyErr);
+        if (!req.file) {
+          res.status(400).json({ error: 'No se envió ningún archivo PDF válido' });
+          return;
+        }
+
+        if (req.file.size === 0 || !hasPdfMagicBytes(req.file.path)) {
+          try {
+            fs.unlinkSync(req.file.path);
+          } catch {}
+          res.status(400).json({
+            error: 'El archivo subido está vacío o no tiene una cabecera PDF válida (%PDF).',
+          });
+          return;
+        }
+
+        // Copy file to public uploads dir as well for static serving consistency
+        const publicCopyPath = path.join(PUBLIC_UPLOADS_DIR, req.file.filename);
+        try {
+          fs.copyFileSync(req.file.path, publicCopyPath);
+        } catch (copyErr) {
+          console.warn('Could not copy to public uploads dir:', copyErr);
+        }
+
+        const fileUrl = `/uploads/pdfs/${req.file.filename}`;
+        const measureId = typeof req.body?.measureId === 'string' && req.body.measureId.trim()
+          ? req.body.measureId.trim()
+          : undefined;
+        const docId = measureId ? `measure-pdf-${measureId}` : `doc-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+        console.log(`[Upload] PDF guardado en servidor: ${fileUrl} (${req.file.size} bytes)`);
+
+        // Automatically register file into documents.json (avoid overwriting unrelated uploads with same originalname)
+        try {
+          const docs = readJsonFile<DriveFile[]>(DOCUMENTS_FILE, []);
+          const newDoc: DriveFile = {
+            id: docId,
+            name: req.file.originalname,
+            mimeType: 'application/pdf',
+            size: req.file.size,
+            createdTime: new Date().toISOString(),
+            modifiedTime: new Date().toISOString(),
+            category: 'Medidas Judiciales',
+            tags: ['PDF Servidor', req.file.originalname],
+            isHostedLocal: true,
+            serverPdfUrl: fileUrl,
+            description: `Archivo PDF subido y alojado en servidor policial (/uploads/pdfs).`,
+            uploadedBy: 'Operador Policial',
+            folderPath: 'Servidor Policial / Documentos',
+          };
+          const updatedDocs = [
+            newDoc,
+            ...docs.filter((d) => d.id !== docId && extractSafePdfFileName(d.serverPdfUrl) !== req.file.filename),
+          ];
+          writeJsonFile(DOCUMENTS_FILE, updatedDocs);
+        } catch (docErr) {
+          console.warn('Could not register in documents.json:', docErr);
+        }
+
+        res.status(200).json({
+          success: true,
+          id: docId,
+          fileUrl,
+          fileName: req.file.filename,
+          originalName: req.file.originalname,
+          fileSize: req.file.size,
+          mimeType: 'application/pdf',
+          uploadedAt: new Date().toISOString(),
+        });
+      } catch (err: any) {
+        console.error('Error al procesar subida de PDF:', err);
+        res.status(500).json({ error: err.message || 'Error interno al guardar archivo PDF en el servidor' });
+      }
+    });
+  };
+
+  app.post('/api/upload-pdf', handlePdfUpload);
+  app.post('/api/upload_pdf', handlePdfUpload);
+
+  // Explicit PDF deletion endpoint (for removing/replacing an attached PDF)
+  const handlePdfDelete = (req: express.Request, res: express.Response) => {
+    const authCtx = requireAuth(req, res);
+    if (!authCtx) return;
+    if (!userCanEditMeasures(authCtx.user)) {
+      res.status(403).json({ error: 'Permisos insuficientes para eliminar archivos PDF.', code: 'FORBIDDEN' });
+      return;
+    }
+    try {
+      const target =
+        (req.body && (req.body.fileUrl || req.body.fileName || req.body.file)) ||
+        (req.query.fileUrl as string) ||
+        (req.query.fileName as string) ||
+        (req.query.file as string) ||
+        '';
+      const fileName = extractSafePdfFileName(target);
+      if (!fileName) {
+        res.status(400).json({ error: 'Se requiere el nombre o URL del archivo PDF a eliminar' });
+        return;
       }
 
-      const fileUrl = `/uploads/pdfs/${req.file.filename}`;
-      console.log(`[Upload] PDF guardado en servidor: ${fileUrl} (${req.file.size} bytes)`);
+      const excludeMeasureId =
+        (req.body && req.body.measureId) || (req.query.measureId as string) || '';
+      const measures = readJsonFile<JudicialMeasure[]>(MEASURES_FILE, []);
+      const remaining = excludeMeasureId
+        ? measures.filter((m) => m.id !== excludeMeasureId)
+        : measures;
 
-      // Automatically register file into documents.json
-      try {
-        const docs = readJsonFile<DriveFile[]>(DOCUMENTS_FILE, []);
-        const newDoc: DriveFile = {
-          id: `doc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-          name: req.file.originalname,
-          mimeType: req.file.mimetype || 'application/pdf',
-          size: req.file.size,
-          createdTime: new Date().toISOString(),
-          modifiedTime: new Date().toISOString(),
-          category: 'Medidas Judiciales',
-          tags: ['PDF Servidor', req.file.originalname],
-          isHostedLocal: true,
-          serverPdfUrl: fileUrl,
-          description: `Archivo PDF subido y alojado en servidor policial (/uploads/pdfs).`,
-          uploadedBy: 'Operador Policial',
-          folderPath: 'Servidor Policial / Documentos',
-        };
-        const updatedDocs = [newDoc, ...docs.filter((d) => d.name !== req.file.originalname)];
-        writeJsonFile(DOCUMENTS_FILE, updatedDocs);
-      } catch (docErr) {
-        console.warn('Could not register in documents.json:', docErr);
-      }
-
-      res.status(200).json({
-        success: true,
-        fileUrl,
-        fileName: req.file.filename,
-        originalName: req.file.originalname,
-        fileSize: req.file.size,
-        mimeType: req.file.mimetype,
-        uploadedAt: new Date().toISOString(),
-      });
+      const deleted = deletePdfFileIfUnused(fileName, remaining);
+      res.json({ success: true, deleted, fileName });
     } catch (err: any) {
-      console.error('Error al procesar subida de PDF:', err);
-      res.status(500).json({ error: err.message || 'Error interno al guardar archivo PDF en el servidor' });
+      res.status(500).json({ error: err.message || 'Error al eliminar el archivo PDF del servidor' });
     }
   };
 
-  app.post('/api/upload-pdf', upload.single('pdf'), handlePdfUpload);
-  app.post('/api/upload_pdf', upload.single('pdf'), handlePdfUpload);
+  app.post('/api/delete-pdf', handlePdfDelete);
+  app.delete('/api/pdf', handlePdfDelete);
 
   // Endpoint to generate and guarantee physical PDFs on server for all measures
-  app.post('/api/generate-measure-pdfs', (_req, res) => {
+  app.post('/api/generate-measure-pdfs', (req, res) => {
+    if (!requireAdmin(req, res)) return;
     try {
       const measures = readJsonFile<JudicialMeasure[]>(MEASURES_FILE, []);
       let generatedCount = 0;
@@ -341,8 +787,8 @@ BT
 ET
 Q
 `;
-          const streamLen = Buffer.byteLength(contentStream, 'utf8');
-          const pdfRaw = `%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>\nendobj\n4 0 obj\n<< /Length ${streamLen} >>\nstream\n${contentStream}\nendstream\nendobj\n5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\nxref\n0 7\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000262 00000 n \n0000000000 00000 n \n0000000000 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n${streamLen + 400}\n%%EOF`;
+          const pdfRaw = buildValidPdf14(contentStream);
+          const streamLen = Buffer.byteLength(pdfRaw, 'utf8');
 
           try {
             fs.writeFileSync(filePath, pdfRaw, 'utf8');
@@ -368,8 +814,9 @@ Q
 
   // Resilient PDF Streaming Endpoint
   app.get('/api/pdf', (req, res) => {
+    if (!requireAuth(req, res)) return;
     const rawFile = (req.query.file as string) || (req.query.name as string) || '';
-    const fileName = path.basename(decodeURIComponent(rawFile));
+    const fileName = extractSafePdfFileName(rawFile);
     if (!fileName) {
       res.status(400).json({ error: 'Se requiere el nombre del archivo PDF' });
       return;
@@ -391,20 +838,24 @@ Q
       return;
     }
 
-    // Search in measures data for embedded base64 PDF
+    // Search in measures data for embedded base64 PDF (exact match only)
     try {
       const measures = readJsonFile<any[]>(MEASURES_FILE, []);
-      const found = measures.find(
-        (m) =>
-          m.serverPdfUrl?.includes(fileName) ||
-          m.pdfFileName === fileName ||
+      const found = measures.find((m) => {
+        const mUrlBase = extractSafePdfFileName(m.serverPdfUrl);
+        const mFileBase = extractSafePdfFileName(m.pdfFileName);
+        return (
+          (mUrlBase && mUrlBase === fileName) ||
+          (mFileBase && mFileBase === fileName) ||
           m.id === fileName
-      );
+        );
+      });
       if (found && found.pdfBase64) {
         const base64Data = found.pdfBase64.replace(/^data:application\/pdf;base64,/, '');
         const buffer = Buffer.from(base64Data, 'base64');
+        const safeOutName = extractSafePdfFileName(found.pdfFileName) || fileName;
         res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `inline; filename="${found.pdfFileName || fileName}"`);
+        res.setHeader('Content-Disposition', `inline; filename="${safeOutName}"`);
         res.setHeader('Content-Length', buffer.length.toString());
         res.send(buffer);
         return;
@@ -417,7 +868,8 @@ Q
   });
 
   // 3. Users & Passwords API
-  app.get('/api/users', (_req, res) => {
+  app.get('/api/users', (req, res) => {
+    if (!requireAuth(req, res)) return;
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
@@ -435,10 +887,11 @@ Q
       users = [INITIAL_USERS[0], ...users];
       writeJsonFile(USERS_FILE, users);
     }
-    res.json(users);
+    res.json(users.map(sanitizeUser));
   });
 
   app.post('/api/users', (req, res) => {
+    if (!requireAdmin(req, res)) return;
     try {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
@@ -449,6 +902,11 @@ Q
 
       if (incoming && typeof incoming === 'object' && incoming.action === 'delete' && incoming.id) {
         const deleteId = incoming.id;
+        const target = currentUsers.find((u) => u.id === deleteId);
+        if (target?.role === 'superadmin') {
+          res.status(403).json({ error: 'No se puede eliminar una cuenta Super Admin.' });
+          return;
+        }
         const filtered = currentUsers.filter((u) => u.id !== deleteId);
         writeJsonFile(USERS_FILE, filtered);
         console.log(`[Users] Usuario eliminado vía POST action=delete en servidor: ${deleteId}`);
@@ -456,9 +914,20 @@ Q
         return;
       }
 
+      const mergeUserPassword = (nextUser: UserProfile, prevUser?: UserProfile): UserProfile => {
+        const rawPass = typeof nextUser.password === 'string' ? nextUser.password : '';
+        if (rawPass === '') {
+          return { ...nextUser, password: prevUser?.password || '' };
+        }
+        if (isHashedPassword(rawPass)) {
+          return nextUser;
+        }
+        return { ...nextUser, password: hashPasswordNode(rawPass) };
+      };
+
       if (Array.isArray(incoming)) {
-        // Aseguramos que el SuperAdmin Leonel Navoni siempre exista
-        let nextUsers = [...incoming];
+        const prevMap = new Map(currentUsers.map((u) => [u.id, u]));
+        let nextUsers = incoming.map((u: UserProfile) => mergeUserPassword(u, prevMap.get(u.id)));
         const hasAdmin = nextUsers.some(
           (u) =>
             u.id === 'usr-1' ||
@@ -474,21 +943,25 @@ Q
 
         writeJsonFile(USERS_FILE, nextUsers);
         console.log(`[Users] Lista de usuarios guardada en servidor (${nextUsers.length} usuarios)`);
-        res.json(nextUsers);
+        res.json(nextUsers.map(sanitizeUser));
         return;
       }
 
       if (incoming && typeof incoming === 'object' && incoming.id) {
         const userToSave = incoming as UserProfile;
         const index = currentUsers.findIndex((u) => u.id === userToSave.id);
+        const merged = mergeUserPassword(
+          index >= 0 ? { ...currentUsers[index], ...userToSave } : userToSave,
+          index >= 0 ? currentUsers[index] : undefined
+        );
         if (index >= 0) {
-          currentUsers[index] = { ...currentUsers[index], ...userToSave };
+          currentUsers[index] = merged;
         } else {
-          currentUsers.unshift(userToSave);
+          currentUsers.unshift(merged);
         }
         writeJsonFile(USERS_FILE, currentUsers);
-        console.log(`[Users] Usuario guardado en servidor: ${userToSave.name} (@${userToSave.username || userToSave.id})`);
-        res.json(userToSave);
+        console.log(`[Users] Usuario guardado en servidor: ${merged.name} (@${merged.username || merged.id})`);
+        res.json(sanitizeUser(merged));
         return;
       }
 
@@ -499,6 +972,7 @@ Q
   });
 
   app.post('/api/users/save', (req, res) => {
+    if (!requireAdmin(req, res)) return;
     try {
       const incoming = req.body;
       const incomingList: UserProfile[] = Array.isArray(incoming)
@@ -512,23 +986,35 @@ Q
         return;
       }
       const users = readJsonFile<UserProfile[]>(USERS_FILE, INITIAL_USERS);
+      const savedOut: Omit<UserProfile, 'password'>[] = [];
       incomingList.forEach((userToSave) => {
         const index = users.findIndex((u) => u.id === userToSave.id);
+        const prev = index >= 0 ? users[index] : undefined;
+        const base = prev ? { ...prev, ...userToSave } : userToSave;
+        const rawPass = typeof userToSave.password === 'string' ? userToSave.password : '';
+        const merged: UserProfile =
+          rawPass === ''
+            ? { ...base, password: prev?.password || '' }
+            : isHashedPassword(rawPass)
+            ? base
+            : { ...base, password: hashPasswordNode(rawPass) };
         if (index >= 0) {
-          users[index] = { ...users[index], ...userToSave };
+          users[index] = merged;
         } else {
-          users.unshift(userToSave);
+          users.unshift(merged);
         }
+        savedOut.push(sanitizeUser(merged));
       });
       writeJsonFile(USERS_FILE, users);
       console.log(`[Users] Usuario(s) guardado(s) en servidor (${incomingList.length})`);
-      res.json(incomingList.length === 1 ? incomingList[0] : incomingList);
+      res.json(savedOut.length === 1 ? savedOut[0] : savedOut);
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Error al guardar usuario en servidor' });
     }
   });
 
   app.delete(['/api/users/:id', '/api/users'], (req, res) => {
+    if (!requireAdmin(req, res)) return;
     try {
       const id = req.params.id || (req.query.id as string) || req.body?.id;
       if (!id) {
@@ -536,6 +1022,11 @@ Q
         return;
       }
       const users = readJsonFile<UserProfile[]>(USERS_FILE, INITIAL_USERS);
+      const target = users.find((u) => u.id === id);
+      if (target?.role === 'superadmin') {
+        res.status(403).json({ error: 'No se puede eliminar una cuenta Super Admin.' });
+        return;
+      }
       const filtered = users.filter((u) => u.id !== id);
       writeJsonFile(USERS_FILE, filtered);
       console.log(`[Users] Usuario eliminado en servidor: ${id}`);
@@ -543,6 +1034,21 @@ Q
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Error al eliminar usuario en servidor' });
     }
+  });
+
+  // Session inspection & logout
+  app.get('/api/session', (req, res) => {
+    const authCtx = getAuthenticatedUser(req);
+    if (!authCtx) {
+      res.status(401).json({ authenticated: false });
+      return;
+    }
+    res.json({ authenticated: true, user: sanitizeUser(authCtx.user) });
+  });
+
+  app.post('/api/logout', (_req, res) => {
+    clearSessionCookie(res);
+    res.json({ success: true });
   });
 
   // 4. Server-Side Authentication
@@ -585,47 +1091,9 @@ Q
         return false;
       });
 
-      // 2. Match by full name
+      // 2. Match by exact full name
       if (!matchedUser) {
-        matchedUser = users.find((u) => {
-          const uName = normalize(u.name);
-          return uName === normId;
-        });
-      }
-
-      // 3. Fallback partial search if term has at least 3 characters
-      if (!matchedUser && normId.length >= 3) {
-        matchedUser = users.find((u) => {
-          const uUser = normalize(u.username);
-          const uEmail = normalize(u.email);
-          const uName = normalize(u.name);
-          return uName.includes(normId) || uUser.includes(normId) || uEmail.includes(normId);
-        });
-      }
-
-      // 4. Fallback for administrator keyword
-      const isAdminTerm =
-        normId === 'admin' ||
-        normId === 'administrador' ||
-        normId === 'superadmin' ||
-        normId === 'leonel.navoni@gmail.com' ||
-        normId === 'leonel.navoni' ||
-        normId === 'lp-10492' ||
-        digitsOnly === '10492' ||
-        normId === '30557' ||
-        normId === 'lp-30557' ||
-        digitsOnly === '30557' ||
-        normId.includes('navoni');
-
-      if (!matchedUser && isAdminTerm) {
-        matchedUser =
-          users.find(
-            (u) =>
-              u.id === 'usr-1788786602829' ||
-              (u.badgeNumber && u.badgeNumber.includes('30557')) ||
-              u.role === 'superadmin' ||
-              u.id === 'usr-1'
-          ) || INITIAL_USERS[0];
+        matchedUser = users.find((u) => normalize(u.name) === normId);
       }
 
       if (!matchedUser) {
@@ -639,43 +1107,26 @@ Q
         return;
       }
 
-      const isSuperAdminUser =
-        matchedUser.id === 'usr-1' ||
-        matchedUser.id === 'usr-1788786602829' ||
-        matchedUser.role === 'superadmin' ||
-        matchedUser.username === 'admin' ||
-        matchedUser.username === '30557' ||
-        (matchedUser.badgeNumber && (matchedUser.badgeNumber.includes('30557') || matchedUser.badgeNumber.includes('10492'))) ||
-        (matchedUser.email && matchedUser.email.toLowerCase().includes('navoni')) ||
-        (matchedUser.name && matchedUser.name.toLowerCase().includes('navoni'));
+      const userPass = String(matchedUser.password || '');
+      const inputPass = String(password || '');
 
-      const userPass = String(matchedUser.password || '').trim();
-      const userPassLower = userPass.toLowerCase();
-      const inputPass = String(password || '').trim();
-      const inputPassLower = inputPass.toLowerCase();
-
-      const isPasswordValid =
-        inputPass === userPass ||
-        inputPassLower === userPassLower ||
-        (!userPass && (inputPassLower === 'admin123' || inputPassLower === 'policia123')) ||
-        (isSuperAdminUser && (
-          inputPassLower === 'almorial1' ||
-          inputPassLower === 'almorial' ||
-          inputPassLower === 'navoni30557' ||
-          inputPass === 'NAVONI30557' ||
-          inputPassLower === 'admin123'
-        ));
+      const isPasswordValid = verifyPasswordNode(inputPass, userPass);
 
       if (isPasswordValid) {
-        // Update last login
-        const updatedUser = { ...matchedUser, lastLogin: new Date().toISOString() };
+        // Update last login and transparently migrate legacy plaintext password to scrypt hash
+        const nextPassword = isHashedPassword(userPass) ? userPass : hashPasswordNode(inputPass);
+        const updatedUser = { ...matchedUser, password: nextPassword, lastLogin: new Date().toISOString() };
         const updatedUsers = users.map((u) => (u.id === matchedUser.id ? updatedUser : u));
         writeJsonFile(USERS_FILE, updatedUsers);
+
+        const token = createSessionToken(updatedUser);
+        setSessionCookie(res, token);
 
         console.log(`[Auth] Inicio de sesión exitoso: ${matchedUser.name} (@${matchedUser.username || matchedUser.badgeNumber})`);
         res.json({
           success: true,
-          user: updatedUser,
+          user: sanitizeUser(updatedUser),
+          token,
         });
       } else {
         console.warn(`[Auth] Contraseña errónea para: ${matchedUser.name}`);
@@ -687,7 +1138,8 @@ Q
   });
 
   // 5. Judicial Measures API
-  app.get('/api/measures', (_req, res) => {
+  app.get('/api/measures', (req, res) => {
+    if (!requireAuth(req, res)) return;
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
@@ -696,6 +1148,8 @@ Q
   });
 
   app.post('/api/measures', (req, res) => {
+    const authCtx = requireAuth(req, res);
+    if (!authCtx) return;
     try {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
@@ -706,18 +1160,82 @@ Q
 
       // Handle delete action payload
       if (incoming && typeof incoming === 'object' && incoming.action === 'delete' && incoming.id) {
+        if (!userCanDeleteMeasures(authCtx.user)) {
+          res.status(403).json({ error: 'Permisos insuficientes para eliminar medidas judiciales.', code: 'FORBIDDEN' });
+          return;
+        }
+        const removed = currentList.filter((m) => m.id === incoming.id);
         const filtered = currentList.filter((m) => m.id !== incoming.id);
         writeJsonFile(MEASURES_FILE, filtered);
-        console.log(`[Measures] Medida judicial eliminada vía POST action=delete: ${incoming.id}`);
-        res.json({ success: true, deletedId: incoming.id, count: filtered.length });
+        const deletedPdfs = deletePdfsForMeasures(removed, filtered, {
+          serverPdfUrl: incoming.serverPdfUrl,
+          pdfFileName: incoming.pdfFileName,
+        });
+        console.log(`[Measures] Medida judicial eliminada vía POST action=delete: ${incoming.id} (PDFs eliminados: ${deletedPdfs})`);
+        res.json({ success: true, deletedId: incoming.id, count: filtered.length, deletedPdfs });
+        return;
+      }
+
+      if (!userCanEditMeasures(authCtx.user)) {
+        res.status(403).json({ error: 'Permisos insuficientes para modificar medidas judiciales.', code: 'FORBIDDEN' });
+        return;
+      }
+
+      // Incremental single-measure upsert (prevents concurrent full-array overwrites)
+      if (incoming && typeof incoming === 'object' && !Array.isArray(incoming) && incoming.id) {
+        const measure = incoming as JudicialMeasure;
+        const idx = currentList.findIndex((m) => m.id === measure.id);
+        const prevMeasure = idx >= 0 ? currentList[idx] : undefined;
+        let savedMeasure: JudicialMeasure = prevMeasure ? { ...prevMeasure, ...measure } : measure;
+
+        if (measure.hasCustomPdf === false) {
+          savedMeasure = { ...savedMeasure };
+          delete savedMeasure.serverPdfUrl;
+          delete savedMeasure.pdfFileName;
+          delete savedMeasure.pdfFileSize;
+          delete savedMeasure.pdfBase64;
+          delete savedMeasure.pdfBlobUrl;
+        }
+
+        const nextList = [...currentList];
+        if (idx >= 0) {
+          nextList[idx] = savedMeasure;
+        } else {
+          nextList.unshift(savedMeasure);
+        }
+        writeJsonFile(MEASURES_FILE, nextList);
+
+        // Clean up replaced/unlinked PDF if no longer referenced by any remaining measure
+        if (prevMeasure && (prevMeasure.serverPdfUrl || prevMeasure.pdfFileName)) {
+          const prevRef = prevMeasure.serverPdfUrl || prevMeasure.pdfFileName || '';
+          const nextRef = savedMeasure.serverPdfUrl || savedMeasure.pdfFileName || '';
+          if (extractSafePdfFileName(prevRef) && extractSafePdfFileName(prevRef) !== extractSafePdfFileName(nextRef)) {
+            deletePdfFileIfUnused(prevRef, nextList);
+          }
+        }
+
+        console.log(`[Measures] Medida guardada incrementalmente: ${savedMeasure.id} (${savedMeasure.nroOficio || 'S/N'})`);
+        res.json(savedMeasure);
         return;
       }
 
       if (!Array.isArray(incoming)) {
-        res.status(400).json({ error: 'El cuerpo debe ser una lista de medidas judiciales' });
+        res.status(400).json({ error: 'El cuerpo debe ser una lista o un objeto de medida judicial con id' });
+        return;
+      }
+
+      // Clean up orphaned PDFs if any measures were removed via full-array save
+      const incomingIds = new Set(incoming.map((m: JudicialMeasure) => m?.id).filter(Boolean));
+      const removedMeasures = currentList.filter((m) => m?.id && !incomingIds.has(m.id));
+      if (removedMeasures.length > 0 && !userCanDeleteMeasures(authCtx.user)) {
+        res.status(403).json({ error: 'Permisos insuficientes para eliminar medidas mediante reemplazo masivo.', code: 'FORBIDDEN' });
         return;
       }
       writeJsonFile(MEASURES_FILE, incoming);
+      if (removedMeasures.length > 0) {
+        deletePdfsForMeasures(removedMeasures, incoming);
+      }
+
       console.log(`[Measures] Medidas judiciales guardadas en servidor (${incoming.length} registros)`);
       res.json(incoming);
     } catch (err: any) {
@@ -726,6 +1244,12 @@ Q
   });
 
   app.delete('/api/measures/:id', (req, res) => {
+    const authCtx = requireAuth(req, res);
+    if (!authCtx) return;
+    if (!userCanDeleteMeasures(authCtx.user)) {
+      res.status(403).json({ error: 'Permisos insuficientes para eliminar medidas judiciales.', code: 'FORBIDDEN' });
+      return;
+    }
     try {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
@@ -733,17 +1257,27 @@ Q
 
       const { id } = req.params;
       const currentList = readJsonFile<JudicialMeasure[]>(MEASURES_FILE, DEFAULT_JUDICIAL_MEASURES);
+      const removed = currentList.filter((m) => m.id === id);
       const filtered = currentList.filter((m) => m.id !== id);
       writeJsonFile(MEASURES_FILE, filtered);
-      console.log(`[Measures] Medida judicial eliminada en servidor (DELETE): ${id}`);
-      res.json({ success: true, deletedId: id, count: filtered.length });
+
+      const hintUrl = (req.body && req.body.serverPdfUrl) || (req.query.serverPdfUrl as string) || undefined;
+      const hintName = (req.body && req.body.pdfFileName) || (req.query.pdfFileName as string) || undefined;
+      const deletedPdfs = deletePdfsForMeasures(removed, filtered, {
+        serverPdfUrl: hintUrl,
+        pdfFileName: hintName,
+      });
+
+      console.log(`[Measures] Medida judicial eliminada en servidor (DELETE): ${id} (PDFs eliminados: ${deletedPdfs})`);
+      res.json({ success: true, deletedId: id, count: filtered.length, deletedPdfs });
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Error al eliminar medida judicial en servidor' });
     }
   });
 
   // 6. Person Identifications API
-  app.get('/api/identifications', (_req, res) => {
+  app.get('/api/identifications', (req, res) => {
+    if (!requireAuth(req, res)) return;
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
@@ -752,6 +1286,7 @@ Q
   });
 
   app.post('/api/identifications', (req, res) => {
+    if (!requireAuth(req, res)) return;
     try {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
@@ -765,6 +1300,14 @@ Q
         writeJsonFile(IDENTIFICATIONS_FILE, incoming);
         console.log(`[Identifications] Lista completa guardada en servidor (${incoming.length} registros)`);
         res.json(incoming);
+        return;
+      }
+
+      if (incoming && typeof incoming === 'object' && incoming.action === 'delete' && incoming.id) {
+        const filtered = currentList.filter((p) => p.id !== incoming.id);
+        writeJsonFile(IDENTIFICATIONS_FILE, filtered);
+        console.log(`[Identifications] Registro eliminado vía POST action=delete: ID ${incoming.id}`);
+        res.json({ success: true, deletedId: incoming.id, count: filtered.length });
         return;
       }
 
@@ -790,6 +1333,7 @@ Q
   });
 
   app.post('/api/identifications/save', (req, res) => {
+    if (!requireAuth(req, res)) return;
     try {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
@@ -821,6 +1365,9 @@ Q
   });
 
   app.delete('/api/identifications/:id', (req, res) => {
+    const authCtx = requireAuth(req, res);
+    if (!authCtx) return;
+    if (!userCanDeleteMeasures(authCtx.user)) { res.status(403).json({ error: 'Permisos insuficientes.', code: 'FORBIDDEN' }); return; }
     try {
       const { id } = req.params;
       const currentList = readJsonFile<IdentifiedPerson[]>(IDENTIFICATIONS_FILE, INITIAL_IDENTIFIED_PERSONS);
@@ -834,12 +1381,14 @@ Q
   });
 
   // 7. General Documents API
-  app.get('/api/documents', (_req, res) => {
+  app.get('/api/documents', (req, res) => {
+    if (!requireAuth(req, res)) return;
     const docs = readJsonFile<DriveFile[]>(DOCUMENTS_FILE, []);
     res.json(docs);
   });
 
   app.post('/api/documents', (req, res) => {
+    if (!requireAuth(req, res)) return;
     try {
       const incoming = req.body;
       if (!Array.isArray(incoming)) {
@@ -855,7 +1404,8 @@ Q
   });
 
   // 8. Audit & Traceability API
-  app.get('/api/audit', (_req, res) => {
+  app.get('/api/audit', (req, res) => {
+    if (!requireAdmin(req, res)) return;
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
@@ -864,6 +1414,7 @@ Q
   });
 
   app.post('/api/audit', (req, res) => {
+    if (!requireAuth(req, res)) return;
     try {
       const incoming = req.body;
       if (!Array.isArray(incoming)) {
@@ -879,6 +1430,7 @@ Q
   });
 
   app.post('/api/audit/save', (req, res) => {
+    if (!requireAuth(req, res)) return;
     try {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
@@ -911,7 +1463,8 @@ Q
   });
 
   // 9. Comprehensive System Audit Diagnostic Endpoint
-  app.get('/api/audit/system-report', (_req, res) => {
+  app.get('/api/audit/system-report', (req, res) => {
+    if (!requireAdmin(req, res)) return;
     try {
       const users = readJsonFile<UserProfile[]>(USERS_FILE, INITIAL_USERS);
       const measures = readJsonFile<JudicialMeasure[]>(MEASURES_FILE, DEFAULT_JUDICIAL_MEASURES);
@@ -994,6 +1547,7 @@ Q
   // 10. Police Memos API with Role-Based Access Control (RBAC)
   // - Solo el funcionario que registró el memo y los administradores tienen acceso
   app.get('/api/memos', (req, res) => {
+    if (!requireAuth(req, res)) return;
     try {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
@@ -1010,23 +1564,27 @@ Q
       const isAdmin = role === 'admin' || role === 'superadmin';
 
       // Administradores y superadministradores: acceso total a todos los memos registrados
-      if (isAdmin || (!userId && !role)) {
+      if (isAdmin) {
         res.json(memos);
+        return;
+      }
+
+      if (!userId && !legajo && !name) {
+        res.json([]);
         return;
       }
 
       // Funcionarios / Operadores regulares: solo ven los memorándums que ellos mismos cargaron
       const normName = name ? name.trim().toLowerCase() : '';
-      const normLegajo = legajo ? legajo.replace(/\D/g, '') : '';
+      const normLegajo = legajo ? String(legajo).replace(/\D/g, '') : '';
 
       const filtered = memos.filter((m) => {
-        // Coincidencia exacta por ID de usuario
         if (m.creadoPorId && userId && m.creadoPorId === userId) return true;
-        // Coincidencia por legajo policial del creador
-        if (m.creadoPorLegajo && normLegajo && m.creadoPorLegajo.replace(/\D/g, '').includes(normLegajo)) return true;
-        if (m.legajo && normLegajo && m.legajo.replace(/\D/g, '').includes(normLegajo)) return true;
-        // Coincidencia por nombre completo del funcionario
-        if (m.creadoPor && normName && m.creadoPor.toLowerCase().includes(normName)) return true;
+        const mCreatedLegajo = m.creadoPorLegajo !== undefined && m.creadoPorLegajo !== null ? String(m.creadoPorLegajo).replace(/\D/g, '') : '';
+        const mLegajo = m.legajo !== undefined && m.legajo !== null ? String(m.legajo).replace(/\D/g, '') : '';
+        if (normLegajo && mCreatedLegajo && mCreatedLegajo === normLegajo) return true;
+        if (normLegajo && mLegajo && mLegajo === normLegajo) return true;
+        if (m.creadoPor && normName && m.creadoPor.trim().toLowerCase() === normName) return true;
         return false;
       });
 
@@ -1038,6 +1596,7 @@ Q
   });
 
   app.post('/api/memos', (req, res) => {
+    if (!requireAuth(req, res)) return;
     try {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
@@ -1073,6 +1632,7 @@ Q
   });
 
   app.delete(['/api/memos/:id', '/api/memos'], (req, res) => {
+    if (!requireAuth(req, res)) return;
     try {
       const id = req.params.id || (req.query.id as string) || req.body?.id;
       const { userId, role } = (req.query.userId ? req.query : req.body) as { userId?: string; role?: string };
@@ -1108,7 +1668,8 @@ Q
   });
 
   // 11. Complete System Backup & Restore APIs
-  const handleBackupExport = (_req: express.Request, res: express.Response) => {
+  const handleBackupExport = (req: express.Request, res: express.Response) => {
+    if (!requireAdmin(req, res)) return;
     try {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
@@ -1157,6 +1718,7 @@ Q
   app.get('/api/backup.php', handleBackupExport);
 
   const handleBackupRestore = (req: express.Request, res: express.Response) => {
+    if (!requireAdmin(req, res)) return;
     try {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
@@ -1273,6 +1835,7 @@ Q
   }
 
   app.post('/api/scan-document', async (req: express.Request, res: express.Response) => {
+    if (!requireAuth(req, res)) return;
     try {
       const { imageBase64, mimeType = 'image/jpeg' } = req.body;
       if (!imageBase64 || typeof imageBase64 !== 'string') {

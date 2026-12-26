@@ -321,10 +321,7 @@ export function resolveMeasureLocation(measure: JudicialMeasure): {
   radioMetros: number;
   hasLocation: boolean;
 } {
-  let cleanCity = measure.ciudadVictima?.trim() || 'Victoria';
-  if (cleanCity === 'Paraná' || cleanCity === 'Concordia') {
-    cleanCity = 'Victoria';
-  }
+  const cleanCity = measure.ciudadVictima?.trim() || 'Victoria';
 
   // 1. Coordenadas explícitas cargadas por el usuario
   if (

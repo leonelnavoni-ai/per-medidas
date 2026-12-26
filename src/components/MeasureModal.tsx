@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   X,
   PlusCircle,
@@ -10,6 +10,7 @@ import {
   User,
   UserX,
   AlertCircle,
+  AlertTriangle,
   UploadCloud,
   FileText,
   Trash2,
@@ -27,11 +28,14 @@ import {
   MapPin,
   ExternalLink,
   Compass,
+  Camera,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { JudicialMeasure, DriveConnectionState, UserProfile } from '../types';
 import { WhatsAppShareModal } from './WhatsAppShareModal';
 import { EditVictimLocationModal } from './EditVictimLocationModal';
 import { formatBytes } from '../utils/formatters';
+import { imagesToPdfFile } from '../utils/imagesToPdf';
 import {
   parseDateFlexible,
   formatToDDMMYYYY,
@@ -62,6 +66,7 @@ interface MeasureModalProps {
   driveState?: DriveConnectionState;
   onViewExistingPdf?: (measure: JudicialMeasure) => void;
   currentUser?: UserProfile;
+  existingMeasures?: JudicialMeasure[];
 }
 
 const MEASURE_TYPES = [
@@ -92,6 +97,7 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
   driveState,
   onViewExistingPdf,
   currentUser,
+  existingMeasures = [],
 }) => {
   const [showWhatsApp, setShowWhatsApp] = useState(false);
   const [formData, setFormData] = useState<Partial<JudicialMeasure>>({
@@ -116,7 +122,58 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
   const [removeExistingPdf, setRemoveExistingPdf] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isConvertingPhotos, setIsConvertingPhotos] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+
+  const normalizeText = (s?: string) =>
+    (s || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const duplicateMatches = useMemo(() => {
+    const qVic = normalizeText(formData.victima);
+    const qAg = normalizeText(formData.victimario);
+    const qOf = normalizeText(formData.nroOficio);
+    if (qVic.length < 4 && qAg.length < 4 && qOf.length < 3) return [];
+
+    return existingMeasures
+      .filter((m) => {
+        if (mode === 'edit' && initialMeasure?.id && m.id === initialMeasure.id) return false;
+        const mVic = normalizeText(m.victima);
+        const mAg = normalizeText(m.victimario);
+        const mOf = normalizeText(m.nroOficio);
+        const oficioHit = qOf.length >= 3 && mOf === qOf;
+        const bothPeopleHit = qVic.length >= 4 && qAg.length >= 4 && mVic.includes(qVic) && mAg.includes(qAg);
+        const victimExact = qVic.length >= 6 && mVic === qVic;
+        return oficioHit || bothPeopleHit || victimExact;
+      })
+      .slice(0, 4);
+  }, [existingMeasures, formData.victima, formData.victimario, formData.nroOficio, mode, initialMeasure?.id]);
+
+  const reusableLocationMatch = useMemo(() => {
+    if (formData.domicilioVictima && isValidGpsCoordinate(formData.latVictima, formData.lngVictima)) {
+      return null;
+    }
+    return duplicateMatches.find(
+      (m) => Boolean(m.domicilioVictima) || isValidGpsCoordinate(m.latVictima, m.lngVictima)
+    ) || null;
+  }, [duplicateMatches, formData.domicilioVictima, formData.latVictima, formData.lngVictima]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !showWhatsApp && !isSaving) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose, showWhatsApp, isSaving]);
 
   // Google Maps / Location picker states
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
@@ -151,9 +208,7 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
 
   useEffect(() => {
     if (initialMeasure && mode === 'edit') {
-      const cleanCity = initialMeasure.ciudadVictima && initialMeasure.ciudadVictima !== 'Paraná' && initialMeasure.ciudadVictima !== 'Concordia'
-        ? initialMeasure.ciudadVictima
-        : 'Victoria';
+      const cleanCity = initialMeasure.ciudadVictima?.trim() || 'Victoria';
       setFormData({
         ...initialMeasure,
         ciudadVictima: cleanCity,
@@ -346,10 +401,29 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleFileSelect = (file: File) => {
+  const handleFileSelect = async (file: File) => {
+    const MAX_PDF_SIZE = 50 * 1024 * 1024;
     if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
       setErrors((prev) => ({ ...prev, file: 'Solo se admiten documentos en formato PDF (.pdf)' }));
       return;
+    }
+    if (file.size <= 0) {
+      setErrors((prev) => ({ ...prev, file: 'El archivo PDF seleccionado está vacío (0 bytes).' }));
+      return;
+    }
+    if (file.size > MAX_PDF_SIZE) {
+      setErrors((prev) => ({ ...prev, file: 'El archivo PDF supera el límite máximo permitido de 50 MB.' }));
+      return;
+    }
+    try {
+      const header = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+      const isPdf = header[0] === 0x25 && header[1] === 0x50 && header[2] === 0x44 && header[3] === 0x46;
+      if (!isPdf) {
+        setErrors((prev) => ({ ...prev, file: 'El archivo no tiene una estructura PDF válida (falta cabecera %PDF).' }));
+        return;
+      }
+    } catch {
+      // Allow server-side validation if slice/arrayBuffer fails in legacy WebView
     }
     setErrors((prev) => {
       const updated = { ...prev };
@@ -358,6 +432,30 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
     });
     setAttachedFile(file);
     setRemoveExistingPdf(false);
+  };
+
+  const handlePhotosSelected = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const images = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (images.length === 0) {
+      setErrors((prev) => ({ ...prev, file: 'Seleccioná imágenes válidas (JPG, PNG, WebP).' }));
+      return;
+    }
+    setIsConvertingPhotos(true);
+    setErrors((prev) => {
+      const copy = { ...prev };
+      delete copy.file;
+      return copy;
+    });
+    try {
+      const base = `oficio_${formData.nroOficio || 'foto'}`;
+      const pdfFile = await imagesToPdfFile(images, base);
+      await handleFileSelect(pdfFile);
+    } catch (err: any) {
+      setErrors((prev) => ({ ...prev, file: err?.message || 'Error al convertir las fotos a PDF.' }));
+    } finally {
+      setIsConvertingPhotos(false);
+    }
   };
 
   const handleDrop = (e: React.DragEvent) => {
@@ -633,6 +731,60 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
               </datalist>
             </div>
           </div>
+
+          {/* Duplicate detection & GPS reuse banner */}
+          {duplicateMatches.length > 0 && (
+            <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/70 rounded-xl space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-amber-900 dark:text-amber-200 text-xs font-bold">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    {duplicateMatches.length === 1
+                      ? 'Posible antecedente o medida similar encontrada'
+                      : `${duplicateMatches.length} medidas similares encontradas`}
+                  </span>
+                </div>
+                {reusableLocationMatch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormData((prev) => ({
+                        ...prev,
+                        domicilioVictima: prev.domicilioVictima || reusableLocationMatch.domicilioVictima,
+                        ciudadVictima: reusableLocationMatch.ciudadVictima || prev.ciudadVictima || 'Victoria',
+                        latVictima: isValidGpsCoordinate(reusableLocationMatch.latVictima, reusableLocationMatch.lngVictima)
+                          ? reusableLocationMatch.latVictima
+                          : prev.latVictima,
+                        lngVictima: isValidGpsCoordinate(reusableLocationMatch.latVictima, reusableLocationMatch.lngVictima)
+                          ? reusableLocationMatch.lngVictima
+                          : prev.lngVictima,
+                        radioExclusionMetros: prev.radioExclusionMetros || reusableLocationMatch.radioExclusionMetros,
+                      }));
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                  >
+                    <MapPin className="w-3 h-3" />
+                    Reutilizar domicilio y GPS
+                  </button>
+                )}
+              </div>
+              <div className="space-y-1">
+                {duplicateMatches.map((m) => (
+                  <div
+                    key={m.id}
+                    className="text-[11px] text-amber-800 dark:text-amber-300 bg-white/70 dark:bg-slate-900/50 rounded-lg px-2.5 py-1.5 border border-amber-200/80 dark:border-amber-900/50 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <span className="font-semibold">
+                      Of. {m.nroOficio} — {m.victima} c/ {m.victimario}
+                    </span>
+                    <span className="text-[10px] opacity-90">
+                      {m.tipoMedida} • {m.fechaDesde || 'S/F'} → {m.fechaHasta || 'S/F'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* ========================================================================= */}
           {/* SECTION: DOMICILIO DE LA VÍCTIMA & PERÍMETRO POLICIAL */}
@@ -1131,9 +1283,59 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
                 if (e.target.files && e.target.files[0]) {
                   handleFileSelect(e.target.files[0]);
                 }
+                e.target.value = '';
               }}
               className="hidden"
             />
+            <input
+              type="file"
+              ref={cameraInputRef}
+              accept="image/*"
+              capture="environment"
+              onChange={(e) => {
+                handlePhotosSelected(e.target.files);
+                e.target.value = '';
+              }}
+              className="hidden"
+            />
+            <input
+              type="file"
+              ref={galleryInputRef}
+              accept="image/*"
+              multiple
+              onChange={(e) => {
+                handlePhotosSelected(e.target.files);
+                e.target.value = '';
+              }}
+              className="hidden"
+            />
+
+            {/* Quick Camera / Images -> PDF toolbar */}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isConvertingPhotos}
+                onClick={() => cameraInputRef.current?.click()}
+                className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shadow-xs"
+              >
+                {isConvertingPhotos ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
+                <span>Sacar foto al oficio → PDF</span>
+              </button>
+              <button
+                type="button"
+                disabled={isConvertingPhotos}
+                onClick={() => galleryInputRef.current?.click()}
+                className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <ImageIcon className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>Varias fotos → PDF único</span>
+              </button>
+              {isConvertingPhotos && (
+                <span className="text-[11px] text-blue-700 dark:text-blue-300 font-medium">
+                  Generando PDF optimizado...
+                </span>
+              )}
+            </div>
 
             {/* Existing File Display (if editing and measure already had a custom PDF) */}
             {hasExistingCustomPdf && !attachedFile && (

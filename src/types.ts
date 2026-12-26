@@ -90,6 +90,12 @@ export interface JudicialMeasure {
   radioExclusionMetros?: number;
   domicilioVictimario?: string;
   telefonoVictima?: string;
+  // Historial de prórrogas, controles de consigna y archivo histórico (persistido en servidor)
+  extensionHistory?: MeasureExtensionRecord[];
+  controlLogs?: MeasureControlLog[];
+  expiredStatus?: 'pending' | 'archived';
+  archivedAt?: string;
+  archivedBy?: string;
   // Custom uploaded PDF & Google Drive metadata
   hasCustomPdf?: boolean;
   serverPdfUrl?: string;
@@ -100,6 +106,36 @@ export interface JudicialMeasure {
   driveFolder?: string;
   driveWebViewLink?: string;
   uploadedAt?: string;
+}
+
+export interface MeasureExtensionRecord {
+  id: string;
+  extendedAt: string;
+  extendedBy: string;
+  previousFechaDesde: string;
+  previousFechaHasta: string;
+  newFechaDesde: string;
+  newFechaHasta: string;
+  addedDays: number;
+  newNroOficio?: string;
+  note?: string;
+  previousPdfUrl?: string;
+  previousPdfName?: string;
+}
+
+export type MeasureControlStatus =
+  | 'Sin novedad'
+  | 'No se encontró'
+  | 'Se entrevistó víctima'
+  | 'Incumplimiento';
+
+export interface MeasureControlLog {
+  id: string;
+  timestamp: string;
+  officerName: string;
+  officerBadge?: string;
+  status: MeasureControlStatus;
+  note?: string;
 }
 
 export type TipoComisionPolicial =
@@ -134,6 +170,7 @@ export interface PoliceMemo {
   oficialACargo: string;
   personalAcompaniante?: string;
   jerarquia?: string;
+  nombre?: string;
   legajo?: string;
   // Contenido del parte policial
   motivoComision: string;

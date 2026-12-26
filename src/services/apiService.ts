@@ -48,13 +48,45 @@ function getPhpEquivalentUrl(endpoint: string): string {
   return path.replace('/api/', '/api/').split('?')[0] + '.php' + query;
 }
 
-async function fetchWithPhpFallback(endpoint: string, options: RequestInit = {}): Promise<Response> {
+const AUTH_TOKEN_KEY = 'per_auth_token';
+
+export function getAuthToken(): string | null {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string | null | undefined): void {
+  try {
+    if (token) {
+      localStorage.setItem(AUTH_TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+    }
+  } catch {}
+}
+
+export function clearAuthToken(): void {
+  setAuthToken(null);
+}
+
+export async function fetchWithPhpFallback(endpoint: string, options: RequestInit = {}): Promise<Response> {
+  const token = getAuthToken();
+  const baseHeaders: Record<string, string> = {
+    'Cache-Control': 'no-cache, no-store, must-revalidate',
+    Pragma: 'no-cache',
+  };
+  if (token) {
+    baseHeaders['Authorization'] = `Bearer ${token}`;
+  }
   const mergedOptions: RequestInit = {
     ...options,
     cache: 'no-store',
+    credentials: 'same-origin',
     headers: {
-      'Cache-Control': 'no-cache, no-store, must-revalidate',
-      Pragma: 'no-cache',
+      ...baseHeaders,
       ...(options.headers || {}),
     },
   };
@@ -106,7 +138,7 @@ export class ApiService {
   }
 
   // ---- LOGIN WITH SQL DATABASE ----
-  static async login(identifier: string, password: string): Promise<{ success: boolean; user: UserProfile; message?: string }> {
+  static async login(identifier: string, password: string): Promise<{ success: boolean; user: UserProfile; token?: string; message?: string }> {
     const res = await fetchWithPhpFallback(`/api/login?_t=${Date.now()}`, {
       method: 'POST',
       headers: {
@@ -120,24 +152,64 @@ export class ApiService {
     if (!res.ok) {
       throw new Error(data.error || 'Error al autenticar con el servidor');
     }
+    if (data?.token) {
+      setAuthToken(data.token);
+    }
     return data;
   }
+
+  static async logout(): Promise<void> {
+    try {
+      await fetchWithPhpFallback(`/api/logout?_t=${Date.now()}`, {
+        method: 'POST',
+      });
+    } catch {}
+    clearAuthToken();
+  }
   // ---- PDF FILE UPLOAD ----
-  static async uploadPdf(file: File): Promise<UploadResponse> {
+  static async uploadPdf(file: File, measureId?: string): Promise<UploadResponse> {
     const formData = new FormData();
     formData.append('pdf', file);
+    if (measureId) {
+      formData.append('measureId', measureId);
+    }
 
     const res = await fetchWithPhpFallback('/api/upload-pdf', {
       method: 'POST',
       body: formData,
     });
 
+    const contentType = res.headers.get('content-type') || '';
     if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error || `Error del servidor (${res.status}) al subir el PDF.`);
+      if (contentType.includes('application/json')) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Error del servidor (${res.status}) al subir el PDF.`);
+      }
+      throw new Error(
+        `El servidor respondió con un error inesperado (HTTP ${res.status}) al subir el PDF. ` +
+        `Verifique en cPanel los límites upload_max_filesize / post_max_size y permisos de uploads/pdfs/.`
+      );
     }
 
     return await safeJson<UploadResponse>(res);
+  }
+
+  // ---- PDF FILE DELETE ----
+  static async deletePdf(fileUrlOrName: string, measureId?: string): Promise<{ success: boolean; deleted: boolean }> {
+    try {
+      const res = await fetchWithPhpFallback('/api/delete-pdf', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileUrl: fileUrlOrName, measureId }),
+      });
+      if (!res.ok) {
+        return { success: false, deleted: false };
+      }
+      return await safeJson(res);
+    } catch (e) {
+      console.warn('No se pudo eliminar el PDF físico en el servidor:', e);
+      return { success: false, deleted: false };
+    }
   }
 
   // ---- USERS & PASSWORDS ----
@@ -211,17 +283,14 @@ export class ApiService {
     }
 
     // Fallback con POST action=delete compatible con todos los entornos PHP/cPanel
-    try {
-      const postRes = await fetchWithPhpFallback(`/api/users?_t=${Date.now()}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'delete', id: userId }),
-      });
-      if (postRes.ok) {
-        return true;
-      }
-    } catch (e) {
-      console.warn('Fallback POST action=delete falló:', e);
+    const postRes = await fetchWithPhpFallback(`/api/users?_t=${Date.now()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'delete', id: userId }),
+    });
+    if (!postRes.ok) {
+      const errData = await postRes.json().catch(() => ({}));
+      throw new Error(errData.error || 'Error al eliminar el usuario en el servidor');
     }
     return true;
   }
@@ -245,28 +314,53 @@ export class ApiService {
     }
   }
 
-  static async saveMeasures(measures: JudicialMeasure[]): Promise<JudicialMeasure[]> {
-    try {
-      const res = await fetchWithPhpFallback(`/api/measures?_t=${Date.now()}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(measures),
-      });
-      if (!res.ok) {
-        throw new Error('Error al guardar medidas en el servidor');
-      }
-      return await safeJson(res);
-    } catch (e) {
-      console.warn('Fallo guardando medidas en backend:', e);
-      return measures;
+  static async saveSingleMeasure(measure: JudicialMeasure): Promise<JudicialMeasure> {
+    const res = await fetchWithPhpFallback(`/api/measures?_t=${Date.now()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(measure),
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || 'Error al guardar la medida en el servidor');
     }
+    return await safeJson(res);
   }
 
-  static async deleteMeasure(measureId: string): Promise<boolean> {
+  static async saveMeasures(measures: JudicialMeasure[]): Promise<JudicialMeasure[]> {
+    const res = await fetchWithPhpFallback(`/api/measures?_t=${Date.now()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(measures),
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || 'Error al guardar medidas en el servidor');
+    }
+    return await safeJson(res);
+  }
+
+  static async deleteMeasure(
+    measureId: string,
+    pdfInfo?: { serverPdfUrl?: string; pdfFileName?: string }
+  ): Promise<boolean> {
+    const params = new URLSearchParams({ _t: String(Date.now()) });
+    if (pdfInfo?.serverPdfUrl) params.set('serverPdfUrl', pdfInfo.serverPdfUrl);
+    if (pdfInfo?.pdfFileName) params.set('pdfFileName', pdfInfo.pdfFileName);
+
     try {
-      const res = await fetchWithPhpFallback(`/api/measures/${encodeURIComponent(measureId)}?_t=${Date.now()}`, {
-        method: 'DELETE',
-      });
+      const res = await fetchWithPhpFallback(
+        `/api/measures/${encodeURIComponent(measureId)}?${params.toString()}`,
+        {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: measureId,
+            serverPdfUrl: pdfInfo?.serverPdfUrl,
+            pdfFileName: pdfInfo?.pdfFileName,
+          }),
+        }
+      );
       if (res.ok) {
         return true;
       }
@@ -274,17 +368,19 @@ export class ApiService {
       console.warn('DELETE /api/measures falló, intentando POST action=delete:', e);
     }
 
-    try {
-      const postRes = await fetchWithPhpFallback(`/api/measures?_t=${Date.now()}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'delete', id: measureId }),
-      });
-      if (postRes.ok) {
-        return true;
-      }
-    } catch (e) {
-      console.warn('Fallback POST action=delete en measures falló:', e);
+    const postRes = await fetchWithPhpFallback(`/api/measures?_t=${Date.now()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'delete',
+        id: measureId,
+        serverPdfUrl: pdfInfo?.serverPdfUrl,
+        pdfFileName: pdfInfo?.pdfFileName,
+      }),
+    });
+    if (!postRes.ok) {
+      const errData = await postRes.json().catch(() => ({}));
+      throw new Error(errData.error || 'Error al eliminar la medida judicial en el servidor');
     }
     return true;
   }
@@ -363,17 +459,14 @@ export class ApiService {
       console.warn('DELETE /api/identifications falló, intentando POST action=delete:', e);
     }
 
-    try {
-      const postRes = await fetchWithPhpFallback(`/api/identifications?_t=${Date.now()}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'delete', id: personId }),
-      });
-      if (postRes.ok) {
-        return true;
-      }
-    } catch (e) {
-      console.warn('Fallback POST action=delete falló:', e);
+    const postRes = await fetchWithPhpFallback(`/api/identifications?_t=${Date.now()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'delete', id: personId }),
+    });
+    if (!postRes.ok) {
+      const errData = await postRes.json().catch(() => ({}));
+      throw new Error(errData.error || 'Error al eliminar el registro de identificación en el servidor');
     }
     return true;
   }

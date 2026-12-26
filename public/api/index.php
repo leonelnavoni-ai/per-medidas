@@ -10,7 +10,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit;
 }
 
-$dataDir = __DIR__ . '/../data';
+$dataDir = __DIR__ . '/data';
 $uploadsDir = __DIR__ . '/../uploads/pdfs';
 
 if (!file_exists($dataDir)) {
@@ -26,47 +26,15 @@ $path = parse_url($uri, PHP_URL_PATH);
 $route = basename($path);
 
 // 1. Subida de PDF: /api/upload-pdf
-if ($route === 'upload-pdf' || strpos($path, 'upload-pdf') !== false) {
-    if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-        http_response_code(405);
-        echo json_encode(['error' => 'Método no permitido']);
-        exit;
-    }
+if ($route === 'upload-pdf' || $route === 'upload_pdf' || strpos($path, 'upload-pdf') !== false || strpos($path, 'upload_pdf') !== false) {
+    require_once __DIR__ . '/upload-pdf.php';
+    exit;
+}
 
-    if (!isset($_FILES['pdf']) || $_FILES['pdf']['error'] !== UPLOAD_ERR_OK) {
-        http_response_code(400);
-        echo json_encode(['error' => 'No se recibió ningún archivo PDF válido']);
-        exit;
-    }
-
-    $file = $_FILES['pdf'];
-    $origName = basename($file['name']);
-    $ext = strtolower(pathinfo($origName, PATHINFO_EXTENSION));
-
-    if ($ext !== 'pdf') {
-        http_response_code(400);
-        echo json_encode(['error' => 'Solo se admiten archivos en formato PDF (.pdf)']);
-        exit;
-    }
-
-    $sanitized = preg_replace('/[^a-zA-Z0-9_\-]/', '_', pathinfo($origName, PATHINFO_FILENAME));
-    $uniqueName = time() . '_' . substr($sanitized, 0, 60) . '.pdf';
-    $targetPath = $uploadsDir . '/' . $uniqueName;
-
-    if (move_uploaded_file($file['tmp_name'], $targetPath)) {
-        echo json_encode([
-            'success' => true,
-            'fileUrl' => '/uploads/pdfs/' . $uniqueName,
-            'fileName' => $uniqueName,
-            'originalName' => $origName,
-            'fileSize' => filesize($targetPath),
-            'mimeType' => 'application/pdf',
-            'uploadedAt' => date('c'),
-        ]);
-    } else {
-        http_response_code(500);
-        echo json_encode(['error' => 'Error al mover el archivo al servidor']);
-    }
+// 1b. Eliminación de PDF: /api/delete-pdf
+if ($route === 'delete-pdf' || strpos($path, 'delete-pdf') !== false) {
+    $_SERVER['SCRIPT_FILENAME'] = __DIR__ . '/delete-pdf.php';
+    require_once __DIR__ . '/delete-pdf.php';
     exit;
 }
 
@@ -93,87 +61,56 @@ function writeData($name, $data) {
 
 // 2. Usuarios y contraseñas: /api/users
 if ($route === 'users' || strpos($path, '/users') !== false) {
-    if ($_SERVER['REQUEST_METHOD'] === 'GET') {
-        $users = readData('users', []);
-        echo json_encode($users);
-        exit;
-    }
+    require_once __DIR__ . '/users.php';
+    exit;
+}
 
-    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        $input = json_decode(file_get_contents('php://input'), true);
-        if (is_array($input)) {
-            // Check if single user or array
-            if (isset($input['id'])) {
-                $users = readData('users', []);
-                $found = false;
-                foreach ($users as &$u) {
-                    if ($u['id'] === $input['id']) {
-                        $u = array_merge($u, $input);
-                        $found = true;
-                        break;
-                    }
-                }
-                if (!$found) $users[] = $input;
-                writeData('users', $users);
-                echo json_encode($input);
-            } else {
-                writeData('users', $input);
-                echo json_encode($input);
-            }
-            exit;
-        }
-        http_response_code(400);
-        echo json_encode(['error' => 'Datos inválidos']);
-        exit;
-    }
+// 2b. Login / Logout
+if ($route === 'login' || strpos($path, '/login') !== false) {
+    require_once __DIR__ . '/login.php';
+    exit;
+}
+if ($route === 'logout' || strpos($path, '/logout') !== false) {
+    require_once __DIR__ . '/logout.php';
+    exit;
 }
 
 // 3. Medidas Judiciales: /api/measures
 if ($route === 'measures' || strpos($path, '/measures') !== false) {
-    if ($_SERVER['REQUEST_METHOD'] === 'GET') {
-        echo json_encode(readData('measures', []));
-        exit;
-    }
-    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        $input = json_decode(file_get_contents('php://input'), true);
-        if (is_array($input)) {
-            writeData('measures', $input);
-            echo json_encode($input);
-            exit;
-        }
-    }
+    require_once __DIR__ . '/measures.php';
+    exit;
 }
 
 // 4. Identificaciones: /api/identifications
 if ($route === 'identifications' || strpos($path, '/identifications') !== false) {
-    if ($_SERVER['REQUEST_METHOD'] === 'GET') {
-        echo json_encode(readData('identifications', []));
-        exit;
-    }
-    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        $input = json_decode(file_get_contents('php://input'), true);
-        if (is_array($input)) {
-            writeData('identifications', $input);
-            echo json_encode($input);
-            exit;
-        }
-    }
+    require_once __DIR__ . '/identifications.php';
+    exit;
 }
 
 // 5. Documentos generales: /api/documents
 if ($route === 'documents' || strpos($path, '/documents') !== false) {
-    if ($_SERVER['REQUEST_METHOD'] === 'GET') {
-        echo json_encode(readData('documents', []));
-        exit;
-    }
-    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        $input = json_decode(file_get_contents('php://input'), true);
-        if (is_array($input)) {
-            writeData('documents', $input);
-            echo json_encode($input);
-            exit;
-        }
-    }
+    require_once __DIR__ . '/documents.php';
+    exit;
+}
+
+if ($route === 'audit' || strpos($path, '/audit') !== false) {
+    require_once __DIR__ . '/audit.php';
+    exit;
+}
+
+if ($route === 'backup' || strpos($path, '/backup') !== false) {
+    require_once __DIR__ . '/backup.php';
+    exit;
+}
+
+if ($route === 'memos' || strpos($path, '/memos') !== false) {
+    require_once __DIR__ . '/memos.php';
+    exit;
+}
+
+if ($route === 'pdf' || strpos($path, '/pdf') !== false) {
+    require_once __DIR__ . '/pdf.php';
+    exit;
 }
 
 // Fallback health

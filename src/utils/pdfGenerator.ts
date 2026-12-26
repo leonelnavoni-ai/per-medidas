@@ -1,14 +1,48 @@
 import { JudicialMeasure } from '../types';
 
+const pdfTextEncoder = new TextEncoder();
+
+function buildPdf14Blob(contentStream: string): Blob {
+  const byteLen = (s: string) => pdfTextEncoder.encode(s).byteLength;
+  const streamLength = byteLen(contentStream);
+  const header = '%PDF-1.4\n';
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>\nendobj\n',
+    `4 0 obj\n<< /Length ${streamLength} >>\nstream\n${contentStream}\nendstream\nendobj\n`,
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n',
+    '6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+  ];
+
+  let body = header;
+  const offsets: number[] = [0];
+  for (const obj of objects) {
+    offsets.push(byteLen(body));
+    body += obj;
+  }
+
+  const xrefOffset = byteLen(body);
+  const xrefEntries = [
+    '0000000000 65535 f ',
+    ...offsets.slice(1).map((off) => `${String(off).padStart(10, '0')} 00000 n `),
+  ].join('\n');
+
+  const pdfBody = `${body}xref\n0 ${objects.length + 1}\n${xrefEntries}\ntrailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+  return new Blob([pdfBody], { type: 'application/pdf' });
+}
+
 /**
  * Generates an official Court / Judicial Order PDF document (Oficio de Medida Judicial)
  * formatted with formal judicial typography, seals, court headers, and legal clauses.
  */
 export function generateJudicialMeasurePdfBlob(measure: JudicialMeasure): Blob {
-  const sanitize = (txt: string = '') => 
-    txt
+  const sanitize = (txt: string = '') =>
+    String(txt ?? '')
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '') // strip accents for PDF standard Type 1 fonts
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/[^\x20-\x7E]/g, '')
       .replace(/\\/g, '\\\\')
       .replace(/\(/g, '\\(')
       .replace(/\)/g, '\\)');
@@ -17,7 +51,7 @@ export function generateJudicialMeasurePdfBlob(measure: JudicialMeasure): Blob {
 
   const titleText = `OFICIO JUDICIAL N ${measure.nroOficio || 'S/N'}`;
   const courtText = `ORGANISMO EMISOR: ${measure.provenienteDe || 'PODER JUDICIAL'}`;
-  const measureType = `MEDIDA: ${measure.tipoMedida.toUpperCase()}`;
+  const measureType = `MEDIDA: ${(measure.tipoMedida || 'MEDIDA JUDICIAL').toUpperCase()}`;
   const victimaText = `BENEFICIARIO/A: ${measure.victima}`;
   const victimarioText = `DENUNCIADO/A: ${measure.victimario}`;
   const vigenciaText = `VIGENCIA: Del ${measure.fechaDesde || 'Inmediata'} al ${measure.fechaHasta || 'DURACION DE LA CAUSA'}`;
@@ -128,77 +162,7 @@ ET
 Q
 `;
 
-  const streamLength = contentStream.length;
-
-  const pdfBody = `%PDF-1.4
-1 0 obj
-<<
-  /Type /Catalog
-  /Pages 2 0 R
->>
-endobj
-2 0 obj
-<<
-  /Type /Pages
-  /Kids [3 0 R]
-  /Count 1
->>
-endobj
-3 0 obj
-<<
-  /Type /Page
-  /Parent 2 0 R
-  /MediaBox [0 0 595 842]
-  /Contents 4 0 R
-  /Resources <<
-    /Font <<
-      /F1 5 0 R
-      /F2 6 0 R
-    >>
-  >>
->>
-endobj
-4 0 obj
-<<
-  /Length ${streamLength}
->>
-stream
-${contentStream}
-endstream
-endobj
-5 0 obj
-<<
-  /Type /Font
-  /Subtype /Type1
-  /BaseFont /Helvetica-Bold
->>
-endobj
-6 0 obj
-<<
-  /Type /Font
-  /Subtype /Type1
-  /BaseFont /Helvetica
->>
-endobj
-xref
-0 7
-0000000000 65535 f 
-0000000009 00000 n 
-0000000058 00000 n 
-0000000115 00000 n 
-0000000262 00000 n 
-0000000000 00000 n 
-0000000000 00000 n 
-trailer
-<<
-  /Size 7
-  /Root 1 0 R
->>
-startxref
-${streamLength + 400}
-%%EOF`;
-
-  return new Blob([pdfBody], { type: 'application/pdf' });
+  return buildPdf14Blob(contentStream);
 }
 
 /**
@@ -289,77 +253,7 @@ ET
 Q
 `;
 
-  const streamLength = contentStream.length;
-
-  const pdfBody = `%PDF-1.4
-1 0 obj
-<<
-  /Type /Catalog
-  /Pages 2 0 R
->>
-endobj
-2 0 obj
-<<
-  /Type /Pages
-  /Kids [3 0 R]
-  /Count 1
->>
-endobj
-3 0 obj
-<<
-  /Type /Page
-  /Parent 2 0 R
-  /MediaBox [0 0 595 842]
-  /Contents 4 0 R
-  /Resources <<
-    /Font <<
-      /F1 5 0 R
-      /F2 6 0 R
-    >>
-  >>
->>
-endobj
-4 0 obj
-<<
-  /Length ${streamLength}
->>
-stream
-${contentStream}
-endstream
-endobj
-5 0 obj
-<<
-  /Type /Font
-  /Subtype /Type1
-  /BaseFont /Helvetica-Bold
->>
-endobj
-6 0 obj
-<<
-  /Type /Font
-  /Subtype /Type1
-  /BaseFont /Helvetica
->>
-endobj
-xref
-0 7
-0000000000 65535 f 
-0000000009 00000 n 
-0000000058 00000 n 
-0000000115 00000 n 
-0000000262 00000 n 
-0000000000 00000 n 
-0000000000 00000 n 
-trailer
-<<
-  /Size 7
-  /Root 1 0 R
->>
-startxref
-${streamLength + 400}
-%%EOF`;
-
-  return new Blob([pdfBody], { type: 'application/pdf' });
+  return buildPdf14Blob(contentStream);
 }
 
 export interface PoliceMemoPdfData {
@@ -508,76 +402,6 @@ ET
 Q
 `;
 
-  const streamLength = contentStream.length;
-
-  const pdfBody = `%PDF-1.4
-1 0 obj
-<<
-  /Type /Catalog
-  /Pages 2 0 R
->>
-endobj
-2 0 obj
-<<
-  /Type /Pages
-  /Kids [3 0 R]
-  /Count 1
->>
-endobj
-3 0 obj
-<<
-  /Type /Page
-  /Parent 2 0 R
-  /MediaBox [0 0 595 842]
-  /Contents 4 0 R
-  /Resources <<
-    /Font <<
-      /F1 5 0 R
-      /F2 6 0 R
-    >>
-  >>
->>
-endobj
-4 0 obj
-<<
-  /Length ${streamLength}
->>
-stream
-${contentStream}
-endstream
-endobj
-5 0 obj
-<<
-  /Type /Font
-  /Subtype /Type1
-  /BaseFont /Helvetica-Bold
->>
-endobj
-6 0 obj
-<<
-  /Type /Font
-  /Subtype /Type1
-  /BaseFont /Helvetica
->>
-endobj
-xref
-0 7
-0000000000 65535 f 
-0000000009 00000 n 
-0000000058 00000 n 
-0000000115 00000 n 
-0000000262 00000 n 
-0000000000 00000 n 
-0000000000 00000 n 
-trailer
-<<
-  /Size 7
-  /Root 1 0 R
->>
-startxref
-${streamLength + 400}
-%%EOF`;
-
-  return new Blob([pdfBody], { type: 'application/pdf' });
+  return buildPdf14Blob(contentStream);
 }
 

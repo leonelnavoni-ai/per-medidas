@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense, lazy } from 'react';
 import {
   FolderOpen,
   Upload,
@@ -15,7 +15,8 @@ import {
   Layers,
   FileCheck,
   Eye,
-  Info
+  Info,
+  Loader2,
 } from 'lucide-react';
 import {
   DriveFile,
@@ -46,20 +47,40 @@ import { DriveService } from './services/driveService';
 import { Header, AppTabType } from './components/Header';
 import { SearchBarAndFilters } from './components/SearchBarAndFilters';
 import { DocumentCard } from './components/DocumentCard';
-import { PdfViewerModal } from './components/PdfViewerModal';
-import { UploadPdfModal } from './components/UploadPdfModal';
-import { AdminPanel } from './components/AdminPanel';
-import { PwaInstallModal } from './components/PwaInstallModal';
 import { JudicialMeasuresExplorer } from './components/JudicialMeasuresExplorer';
-import { MeasureModal } from './components/MeasureModal';
 import { LoginScreen } from './components/LoginScreen';
-import { PersonIdentificationExplorer } from './components/PersonIdentificationExplorer';
-import { PersonIdentificationModal } from './components/PersonIdentificationModal';
-import { PersonWhatsAppModal } from './components/PersonWhatsAppModal';
-import { OperationalMapTab } from './components/OperationalMapTab';
-import { PoliceMemosTab } from './components/PoliceMemosTab';
 import { GeoLocation } from './utils/geoUtils';
 import { ApiService } from './services/apiService';
+import {
+  readOfflineQueue,
+  writeOfflineQueue,
+  enqueueOfflineItem,
+} from './utils/offlineQueue';
+
+// Code-split heavy tabs and modals so initial load on mobile 4G is fast
+const PdfViewerModal = lazy(() => import('./components/PdfViewerModal').then((m) => ({ default: m.PdfViewerModal })));
+const UploadPdfModal = lazy(() => import('./components/UploadPdfModal').then((m) => ({ default: m.UploadPdfModal })));
+const AdminPanel = lazy(() => import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel })));
+const PwaInstallModal = lazy(() => import('./components/PwaInstallModal').then((m) => ({ default: m.PwaInstallModal })));
+const MeasureModal = lazy(() => import('./components/MeasureModal').then((m) => ({ default: m.MeasureModal })));
+const PersonIdentificationExplorer = lazy(() =>
+  import('./components/PersonIdentificationExplorer').then((m) => ({ default: m.PersonIdentificationExplorer }))
+);
+const PersonIdentificationModal = lazy(() =>
+  import('./components/PersonIdentificationModal').then((m) => ({ default: m.PersonIdentificationModal }))
+);
+const PersonWhatsAppModal = lazy(() =>
+  import('./components/PersonWhatsAppModal').then((m) => ({ default: m.PersonWhatsAppModal }))
+);
+const OperationalMapTab = lazy(() => import('./components/OperationalMapTab').then((m) => ({ default: m.OperationalMapTab })));
+const PoliceMemosTab = lazy(() => import('./components/PoliceMemosTab').then((m) => ({ default: m.PoliceMemosTab })));
+
+const LazyFallback: React.FC = () => (
+  <div className="flex items-center justify-center py-16 text-slate-400 text-xs gap-2">
+    <Loader2 className="w-5 h-5 animate-spin text-blue-500" />
+    <span>Cargando módulo...</span>
+  </div>
+);
 
 export default function App() {
   // Navigation
@@ -251,12 +272,55 @@ export default function App() {
   const lastIdentEditTimeRef = useRef<number>(0);
   const lastUsersEditTimeRef = useRef<number>(0);
   const lastMeasureEditTimeRef = useRef<number>(0);
+  const measuresRef = useRef<JudicialMeasure[]>(measures);
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(() => readOfflineQueue().length);
+
+  const flushOfflineQueue = useCallback(async (): Promise<number> => {
+    const queue = readOfflineQueue();
+    if (queue.length === 0) return 0;
+    const remaining: typeof queue = [];
+    let flushed = 0;
+    for (const item of queue) {
+      try {
+        if (item.type === 'upsert_measure') {
+          await ApiService.saveSingleMeasure(item.measure);
+        } else if (item.type === 'delete_measure') {
+          await ApiService.deleteMeasure(item.measureId, item.pdfInfo);
+        }
+        flushed++;
+      } catch {
+        remaining.push(item);
+      }
+    }
+    writeOfflineQueue(remaining);
+    setPendingSyncCount(remaining.length);
+    return flushed;
+  }, []);
+
+  useEffect(() => {
+    const onOnline = () => {
+      flushOfflineQueue().then((count) => {
+        if (count > 0) {
+          showToast(`Se sincronizaron ${count} cambio(s) pendiente(s) con el servidor.`, 'success');
+        }
+      });
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [flushOfflineQueue]);
+
+  useEffect(() => {
+    measuresRef.current = measures;
+  }, [measures]);
 
   const syncWithServer = useCallback(async (showNotice = false) => {
     if (isSyncingRef.current) return;
     isSyncingRef.current = true;
     setIsServerSyncing(true);
     try {
+      // Push queued offline edits first so server pulls don't revert local work
+      await flushOfflineQueue();
+
       // Parallel requests for fast response on mobile data networks
       const [serverUsers, serverMeasures, serverIdents, serverDocs, serverAudit] = await Promise.all([
         ApiService.getUsers().catch((e) => {
@@ -718,6 +782,7 @@ export default function App() {
 
   const handleLogout = () => {
     setIsAuthenticated(false);
+    ApiService.logout().catch(() => {});
     try {
       sessionStorage.removeItem('police_app_authenticated');
       sessionStorage.removeItem('police_app_active_user_id');
@@ -1070,20 +1135,26 @@ export default function App() {
     setIsMeasureModalOpen(true);
   };
 
-  // Save or Update Measure (incorporating PDF upload to Google Drive folder and audit log)
+  // Save or Update Measure (incorporating reliable PDF upload to server/cPanel and cleanup of replaced/removed PDFs)
   const handleSaveMeasure = async (
     measure: JudicialMeasure,
     attachedFile?: File | null,
-    folderName: string = 'Medidas Judiciales',
+    _folderName: string = 'Medidas Judiciales',
     removeExistingPdf: boolean = false
   ) => {
     const existing = measures.find((m) => m.id === measure.id);
+    const oldServerPdfUrl = existing?.serverPdfUrl;
+    const oldPdfFileName = existing?.pdfFileName;
+
     const finalMeasure: JudicialMeasure = {
       ...(existing || {}),
       ...measure,
     };
 
-    if (removeExistingPdf) {
+    let pdfToDeleteAfterSave: string | undefined;
+
+    if (removeExistingPdf && !attachedFile) {
+      pdfToDeleteAfterSave = oldServerPdfUrl || oldPdfFileName;
       finalMeasure.hasCustomPdf = false;
       finalMeasure.pdfBase64 = undefined;
       finalMeasure.pdfBlobUrl = undefined;
@@ -1108,62 +1179,95 @@ export default function App() {
     }
 
     if (attachedFile) {
-      try {
-        // Upload to server storage
-        let serverPdfUrl: string | undefined;
-        try {
-          const uploadRes = await ApiService.uploadPdf(attachedFile);
-          serverPdfUrl = uploadRes.fileUrl;
-        } catch (serverErr) {
-          console.warn('Advertencia al guardar PDF en servidor:', serverErr);
-        }
-
-        const base64Data = await fileToBase64(attachedFile);
-        const localBlobUrl = URL.createObjectURL(attachedFile);
-        const targetFolder = folderName.trim() || 'Medidas Judiciales';
-
-        finalMeasure.hasCustomPdf = true;
-        finalMeasure.serverPdfUrl = serverPdfUrl;
-        // Avoid bloating JSON payload and exceeding localStorage quota when server storage is active
-        finalMeasure.pdfBase64 = serverPdfUrl ? undefined : base64Data;
-        finalMeasure.pdfBlobUrl = serverPdfUrl || localBlobUrl;
-        finalMeasure.pdfFileName = attachedFile.name;
-        finalMeasure.pdfFileSize = attachedFile.size;
-        finalMeasure.uploadedAt = new Date().toISOString();
-
-        // Register in files list and persist in server document explorer
-        const localFileRecord: DriveFile = {
-          id: `measure-pdf-${finalMeasure.id}`,
-          name: attachedFile.name,
-          mimeType: 'application/pdf',
-          size: attachedFile.size,
-          createdTime: new Date().toISOString(),
-          modifiedTime: new Date().toISOString(),
-          category: 'Medidas Judiciales',
-          tags: [
-            'Medida Judicial',
-            `Oficio ${finalMeasure.nroOficio}`,
-            finalMeasure.victima,
-            'Servidor Policial'
-          ],
-          isHostedLocal: true,
-          serverPdfUrl,
-          localBlobUrl,
-          description: `Oficio Judicial N° ${finalMeasure.nroOficio}. Beneficiario/a: ${finalMeasure.victima}. Denunciado: ${finalMeasure.victimario}. Organismo: ${finalMeasure.provenienteDe}. Almacenado en servidor local (/uploads/pdfs).`,
-          uploadedBy: currentUser.name,
-          folderPath: 'Servidor Policial / Medidas',
-        };
-
-        updateFilesState((prev) => [localFileRecord, ...prev.filter((f) => f.id !== localFileRecord.id)]);
-      } catch (err: any) {
-        console.error('Error processing PDF upload:', err);
-        showToast(`Error al procesar el archivo PDF: ${err.message}`, 'error');
+      // Upload directly to Node/Express or cPanel PHP server; throw on failure so modal stays open with clear error
+      const uploadRes = await ApiService.uploadPdf(attachedFile, finalMeasure.id);
+      if (!uploadRes?.fileUrl) {
+        throw new Error('El servidor no devolvió la URL del archivo PDF guardado.');
       }
+
+      if (oldServerPdfUrl && oldServerPdfUrl !== uploadRes.fileUrl) {
+        pdfToDeleteAfterSave = oldServerPdfUrl;
+      } else if (!oldServerPdfUrl && oldPdfFileName) {
+        pdfToDeleteAfterSave = oldPdfFileName;
+      }
+
+      finalMeasure.hasCustomPdf = true;
+      finalMeasure.serverPdfUrl = uploadRes.fileUrl;
+      finalMeasure.pdfBase64 = undefined;
+      finalMeasure.pdfBlobUrl = uploadRes.fileUrl;
+      finalMeasure.pdfFileName = uploadRes.originalName || attachedFile.name;
+      finalMeasure.pdfFileSize = uploadRes.fileSize || attachedFile.size;
+      finalMeasure.uploadedAt = uploadRes.uploadedAt || new Date().toISOString();
+
+      // Update client files list using the same doc id registered by the backend (avoid duplicates)
+      const localFileRecord: DriveFile = {
+        id: (uploadRes as any).id || `measure-pdf-${finalMeasure.id}`,
+        name: finalMeasure.pdfFileName,
+        mimeType: 'application/pdf',
+        size: finalMeasure.pdfFileSize,
+        createdTime: finalMeasure.uploadedAt,
+        modifiedTime: finalMeasure.uploadedAt,
+        category: 'Medidas Judiciales',
+        tags: [
+          'Medida Judicial',
+          `Oficio ${finalMeasure.nroOficio}`,
+          finalMeasure.victima,
+          'Servidor Policial'
+        ],
+        isHostedLocal: true,
+        serverPdfUrl: uploadRes.fileUrl,
+        description: `Oficio Judicial N° ${finalMeasure.nroOficio}. Beneficiario/a: ${finalMeasure.victima}. Denunciado: ${finalMeasure.victimario}. Organismo: ${finalMeasure.provenienteDe}. Almacenado en servidor local (/uploads/pdfs).`,
+        uploadedBy: currentUser.name,
+        folderPath: 'Servidor Policial / Medidas',
+      };
+
+      setFiles((prev) => [
+        localFileRecord,
+        ...prev.filter((f) => f.id !== localFileRecord.id && f.serverPdfUrl !== uploadRes.fileUrl),
+      ]);
+    }
+
+    // Read latest measures from ref so async upload never overwrites concurrent updates or sends an empty array
+    lastMeasureEditTimeRef.current = Date.now();
+    const prevMeasures = measuresRef.current;
+    const base = measureModalMode === 'create'
+      ? [finalMeasure, ...prevMeasures.filter((m) => m.id !== finalMeasure.id)]
+      : prevMeasures.map((m) => (m.id === finalMeasure.id ? finalMeasure : m));
+    const nextMeasuresToSave = sanitizeMeasuresToVictoria(base);
+    const savedMeasure = nextMeasuresToSave.find((m) => m.id === finalMeasure.id) || finalMeasure;
+
+    try {
+      await ApiService.saveSingleMeasure(savedMeasure);
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (!attachedFile && /fetch|network|failed|offline/i.test(msg)) {
+        const nextQueue = enqueueOfflineItem({
+          id: `q-${Date.now()}`,
+          type: 'upsert_measure',
+          measure: savedMeasure,
+          createdAt: new Date().toISOString(),
+        });
+        setPendingSyncCount(nextQueue.length);
+        showToast('Sin conexión: cambio guardado localmente y pendiente de sincronizar.', 'info');
+      } else {
+        throw err;
+      }
+    }
+    setMeasures(nextMeasuresToSave);
+
+    // If an existing PDF was removed or replaced, delete the old file on the server if unused
+    if (pdfToDeleteAfterSave) {
+      ApiService.deletePdf(pdfToDeleteAfterSave, finalMeasure.id).catch(() => {});
+      setFiles((prev) =>
+        prev.filter((f) => {
+          const sameUrl = f.serverPdfUrl && f.serverPdfUrl === pdfToDeleteAfterSave;
+          const sameId = removeExistingPdf && !attachedFile && f.id === `measure-pdf-${finalMeasure.id}`;
+          return !sameUrl && !sameId;
+        })
+      );
     }
 
     if (measureModalMode === 'create') {
-      const updated = [finalMeasure, ...measures];
-      updateMeasuresState(updated);
       addAuditLog(
         'CREATE_MEASURE',
         `Nueva medida judicial registrada para víctima ${finalMeasure.victima} (Oficio ${finalMeasure.nroOficio})${finalMeasure.hasCustomPdf ? ' con Oficio PDF guardado en el servidor' : ''}`,
@@ -1175,8 +1279,6 @@ export default function App() {
         'success'
       );
     } else {
-      const updated = measures.map((m) => (m.id === finalMeasure.id ? finalMeasure : m));
-      updateMeasuresState(updated);
       addAuditLog(
         'UPDATE_MEASURE',
         `Medida judicial actualizada para víctima ${finalMeasure.victima} (Oficio ${finalMeasure.nroOficio})${finalMeasure.hasCustomPdf ? ' con Oficio PDF guardado en el servidor' : ''}`,
@@ -1187,6 +1289,34 @@ export default function App() {
         `Medida judicial N° ${finalMeasure.nroOficio} actualizada correctamente${finalMeasure.hasCustomPdf ? ' (PDF guardado en el servidor)' : ''}`,
         'success'
       );
+    }
+  };
+
+  // Incremental single-measure update (used for renewals, patrol control logs, and server-side archive toggles)
+  const handleUpdateMeasure = async (updatedMeasure: JudicialMeasure) => {
+    lastMeasureEditTimeRef.current = Date.now();
+    const prevMeasures = measuresRef.current;
+    const nextMeasures = prevMeasures.map((m) => (m.id === updatedMeasure.id ? updatedMeasure : m));
+    setMeasures(nextMeasures);
+
+    try {
+      await ApiService.saveSingleMeasure(updatedMeasure);
+      showToast(`Medida Oficio N° ${updatedMeasure.nroOficio} actualizada.`, 'success');
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (/fetch|network|failed|offline/i.test(msg)) {
+        const nextQueue = enqueueOfflineItem({
+          id: `q-${Date.now()}`,
+          type: 'upsert_measure',
+          measure: updatedMeasure,
+          createdAt: new Date().toISOString(),
+        });
+        setPendingSyncCount(nextQueue.length);
+        showToast('Sin conexión: cambio guardado localmente y pendiente de sincronizar.', 'info');
+      } else {
+        showToast(msg || 'Error al guardar el cambio en el servidor.', 'error');
+        throw err;
+      }
     }
   };
 
@@ -1227,8 +1357,8 @@ export default function App() {
     );
   };
 
-  // Delete Judicial Measure (Exclusive for Administrators)
-  const handleDeleteMeasure = (measure: JudicialMeasure) => {
+  // Delete Judicial Measure (Exclusive for Administrators) — also removes its attached PDF file on the server
+  const handleDeleteMeasure = async (measure: JudicialMeasure) => {
     const isAdmin = currentUser.role === 'admin' || currentUser.role === 'superadmin' || currentPermissions.canDelete;
     if (!isAdmin) {
       showToast('Acceso denegado: Solo los administradores tienen permiso para eliminar medidas judiciales.', 'error');
@@ -1241,6 +1371,10 @@ export default function App() {
       return;
     }
 
+    const pdfNotice = measure.hasCustomPdf || measure.serverPdfUrl
+      ? `\n• PDF adjunto: ${measure.pdfFileName || 'Archivo en servidor'} (también será eliminado del servidor)\n`
+      : '\n';
+
     if (
       confirm(
         `¿Confirmas la eliminación definitiva de la medida judicial?\n\n` +
@@ -1248,31 +1382,61 @@ export default function App() {
         `• Víctima: ${measure.victima}\n` +
         `• Denunciado: ${measure.victimario}\n` +
         `• Medida: ${measure.tipoMedida}\n` +
-        `• Juzgado: ${measure.provenienteDe}\n\n` +
-        `Esta acción es exclusiva de Administradores y quedará registrada en el sistema de auditoría.`
+        `• Juzgado: ${measure.provenienteDe}` +
+        pdfNotice +
+        `\nEsta acción es exclusiva de Administradores y quedará registrada en el sistema de auditoría.`
       )
     ) {
       lastMeasureEditTimeRef.current = Date.now();
+      const previousMeasures = measures;
       const updated = measures.filter((m) => m.id !== measure.id);
-      updateMeasuresState(updated);
+      setMeasures(sanitizeMeasuresToVictoria(updated));
 
-      ApiService.deleteMeasure(measure.id).catch(() => {
-        ApiService.saveMeasures(updated).catch(() => {});
-      });
+      if (measure.serverPdfUrl || measure.hasCustomPdf) {
+        setFiles((prev) =>
+          prev.filter(
+            (f) =>
+              f.id !== `measure-pdf-${measure.id}` &&
+              (!measure.serverPdfUrl || f.serverPdfUrl !== measure.serverPdfUrl)
+          )
+        );
+      }
+
+      try {
+        await ApiService.deleteMeasure(measure.id, {
+          serverPdfUrl: measure.serverPdfUrl,
+          pdfFileName: measure.pdfFileName,
+        });
+      } catch (err) {
+        console.warn('DELETE measure falló, intentando sincronizar lista completa:', err);
+        try {
+          await ApiService.saveMeasures(updated);
+          if (measure.serverPdfUrl) {
+            await ApiService.deletePdf(measure.serverPdfUrl, measure.id);
+          }
+        } catch (saveErr: any) {
+          setMeasures(previousMeasures);
+          showToast(`Error al eliminar la medida en el servidor: ${saveErr.message}`, 'error');
+          return;
+        }
+      }
 
       addAuditLog(
         'DELETE_MEASURE',
-        `Eliminación de medida judicial autorizada por administrador: Oficio N° ${measure.nroOficio} (${measure.tipoMedida})`,
+        `Eliminación de medida judicial autorizada por administrador: Oficio N° ${measure.nroOficio} (${measure.tipoMedida})${measure.serverPdfUrl ? ' + PDF adjunto eliminado del servidor' : ''}`,
         measure.victima,
         'SUCCESS'
       );
 
-      showToast(`Medida judicial N° Oficio ${measure.nroOficio} eliminada correctamente.`, 'success');
+      showToast(
+        `Medida judicial N° Oficio ${measure.nroOficio}${measure.serverPdfUrl ? ' y su PDF adjunto' : ''} eliminada correctamente.`,
+        'success'
+      );
     }
   };
 
-  // Bulk Delete Expired Judicial Measures (Exclusive for Administrators)
-  const handleBulkDeleteExpiredMeasures = (measuresToDelete: JudicialMeasure[]) => {
+  // Bulk Delete Expired Judicial Measures (Exclusive for Administrators) — also removes attached PDFs on server
+  const handleBulkDeleteExpiredMeasures = async (measuresToDelete: JudicialMeasure[]) => {
     const isAdmin = currentUser.role === 'admin' || currentUser.role === 'superadmin' || currentPermissions.canDelete;
     if (!isAdmin) {
       showToast('Acceso denegado: Solo los administradores pueden depurar medidas judiciales.', 'error');
@@ -1281,20 +1445,45 @@ export default function App() {
 
     if (!measuresToDelete || measuresToDelete.length === 0) return;
 
+    const pdfCount = measuresToDelete.filter((m) => Boolean(m.hasCustomPdf || m.serverPdfUrl)).length;
     if (
       confirm(
-        `¿Confirmas la eliminación masiva de ${measuresToDelete.length} medidas judiciales vencidas?\n\n` +
-        `Esta acción depurará definitivamente estos registros del servidor policial y quedará registrada en auditoría con su firma digital.`
+        `¿Confirmas la eliminación masiva de ${measuresToDelete.length} medidas judiciales vencidas?` +
+        (pdfCount > 0 ? `\n\nSe eliminarán también ${pdfCount} archivo(s) PDF adjunto(s) del servidor.` : '') +
+        `\n\nEsta acción depurará definitivamente estos registros del servidor policial y quedará registrada en auditoría con su firma digital.`
       )
     ) {
       lastMeasureEditTimeRef.current = Date.now();
       const idsToDelete = new Set(measuresToDelete.map((m) => m.id));
+      const pdfUrlsToDelete = new Set(
+        measuresToDelete.map((m) => m.serverPdfUrl).filter((u): u is string => Boolean(u))
+      );
       const updated = measures.filter((m) => !idsToDelete.has(m.id));
-      updateMeasuresState(updated);
+      setMeasures(sanitizeMeasuresToVictoria(updated));
 
-      Promise.all(measuresToDelete.map((m) => ApiService.deleteMeasure(m.id))).catch(() => {
-        ApiService.saveMeasures(updated).catch(() => {});
-      });
+      if (pdfUrlsToDelete.size > 0 || idsToDelete.size > 0) {
+        setFiles((prev) =>
+          prev.filter((f) => {
+            const matchesMeasureDoc = Array.from(idsToDelete).some((id) => f.id === `measure-pdf-${id}`);
+            const matchesUrl = f.serverPdfUrl ? pdfUrlsToDelete.has(f.serverPdfUrl) : false;
+            return !matchesMeasureDoc && !matchesUrl;
+          })
+        );
+      }
+
+      try {
+        await Promise.all(
+          measuresToDelete.map((m) =>
+            ApiService.deleteMeasure(m.id, {
+              serverPdfUrl: m.serverPdfUrl,
+              pdfFileName: m.pdfFileName,
+            })
+          )
+        );
+      } catch (err) {
+        console.warn('Eliminación masiva parcial falló, sincronizando lista completa:', err);
+        await ApiService.saveMeasures(updated).catch(() => {});
+      }
 
       addAuditLog(
         'DELETE_MEASURE',
@@ -1473,10 +1662,13 @@ export default function App() {
         isServerSyncing={isServerSyncing}
         serverOnline={serverOnline}
         onManualSync={() => syncWithServer(true)}
+        pendingSyncCount={pendingSyncCount}
+        onQuickCreateMeasure={handleOpenCreateMeasure}
       />
 
       {/* Main Content Area - Totalmente adaptado para pantallas móviles, tablets y escritorio */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-2.5 sm:px-6 lg:px-8 py-3.5 sm:py-6 space-y-4 sm:space-y-6 overflow-x-hidden">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-2.5 sm:px-6 lg:px-8 py-3.5 sm:py-6 pb-24 md:pb-6 space-y-4 sm:space-y-6 overflow-x-hidden">
+        <Suspense fallback={<LazyFallback />}>
         {/* 1. DEFAULT JUDICIAL MEASURES VIEW */}
         {currentTab === 'measures' && (
           <JudicialMeasuresExplorer
@@ -1491,6 +1683,7 @@ export default function App() {
             onBulkDeleteExpired={handleBulkDeleteExpiredMeasures}
             onOpenMapTab={handleOpenMapForMeasure}
             onOpenPoliceMemo={handleOpenPoliceMemoForMeasure}
+            onUpdateMeasure={handleUpdateMeasure}
             userLocation={userLocation}
             onUpdateMeasureLocation={handleQuickUpdateMeasureLocation}
           />
@@ -1532,6 +1725,9 @@ export default function App() {
             onOpenEdit={handleOpenEditPerson}
             onDelete={handleDeletePerson}
             onOpenWhatsApp={handleOpenPersonWhatsApp}
+            onViewPdf={handleViewMeasurePdf}
+            onOpenMapTab={handleOpenMapForMeasure}
+            onOpenPoliceMemo={handleOpenPoliceMemoForMeasure}
           />
         )}
 
@@ -1636,8 +1832,10 @@ export default function App() {
           />
         )}
 
+        </Suspense>
       </main>
 
+      <Suspense fallback={null}>
       {/* Measure Create / Update Modal */}
       {isMeasureModalOpen && (
         <MeasureModal
@@ -1646,8 +1844,10 @@ export default function App() {
           onSave={handleSaveMeasure}
           initialMeasure={activeEditingMeasure}
           mode={measureModalMode}
-          isDriveConnected={driveState.isConnected}
+          driveState={driveState}
+          onViewExistingPdf={handleViewMeasurePdf}
           currentUser={currentUser}
+          existingMeasures={measures}
         />
       )}
 
@@ -1710,6 +1910,7 @@ export default function App() {
           isInstalled={isPwaInstalled}
         />
       )}
+      </Suspense>
 
       {/* Footer */}
       <footer className="border-t border-slate-900 py-6 text-center text-xs text-slate-500">

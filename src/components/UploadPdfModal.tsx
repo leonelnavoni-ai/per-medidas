@@ -13,7 +13,6 @@ import { DriveFile } from '../types';
 import { CATEGORIES } from '../data/initialData';
 import { ApiService } from '../services/apiService';
 import { formatBytes } from '../utils/formatters';
-import { fileToBase64 } from '../utils/measureUtils';
 
 interface UploadPdfModalProps {
   isOpen: boolean;
@@ -41,10 +40,29 @@ export const UploadPdfModal: React.FC<UploadPdfModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleFileChange = (file: File) => {
+  const handleFileChange = async (file: File) => {
+    const MAX_PDF_SIZE = 50 * 1024 * 1024;
     if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
       setUploadError('Solo se admiten archivos en formato PDF (.pdf).');
       return;
+    }
+    if (file.size <= 0) {
+      setUploadError('El archivo PDF seleccionado está vacío (0 bytes).');
+      return;
+    }
+    if (file.size > MAX_PDF_SIZE) {
+      setUploadError('El archivo PDF supera el límite máximo permitido de 50 MB.');
+      return;
+    }
+    try {
+      const header = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+      const isPdf = header[0] === 0x25 && header[1] === 0x50 && header[2] === 0x44 && header[3] === 0x46;
+      if (!isPdf) {
+        setUploadError('El archivo no corresponde a un documento PDF válido (falta cabecera %PDF).');
+        return;
+      }
+    } catch {
+      // Fall back to server validation
     }
     setUploadError(null);
     setSelectedFile(file);
@@ -88,34 +106,23 @@ export const UploadPdfModal: React.FC<UploadPdfModalProps> = ({
     if (!tags.includes(category)) tags.unshift(category);
 
     try {
-      const base64Data = await fileToBase64(selectedFile);
+      // Upload directly to the server (/uploads/pdfs) and surface errors if it fails
+      const uploadResult = await ApiService.uploadPdf(selectedFile);
+      const serverPdfUrl = uploadResult.fileUrl;
 
-      // Upload to the server so the physical PDF is permanently stored on the server (/uploads/pdfs)
-      let serverPdfUrl: string | undefined;
-      try {
-        const uploadResult = await ApiService.uploadPdf(selectedFile);
-        serverPdfUrl = uploadResult.fileUrl;
-      } catch (uploadErr) {
-        console.warn('Could not upload to server endpoint, continuing with base64 backup:', uploadErr);
-      }
-
-      // Automatically save to local repository database with permanent server file URL
-      const blobUrl = URL.createObjectURL(selectedFile);
       const newDoc: DriveFile = {
-        id: `hosted-${Date.now()}`,
+        id: (uploadResult as any).id || `hosted-${Date.now()}`,
         name: title.trim() || selectedFile.name,
         mimeType: 'application/pdf',
-        size: selectedFile.size,
-        createdTime: new Date().toISOString(),
-        modifiedTime: new Date().toISOString(),
+        size: uploadResult.fileSize || selectedFile.size,
+        createdTime: uploadResult.uploadedAt || new Date().toISOString(),
+        modifiedTime: uploadResult.uploadedAt || new Date().toISOString(),
         category,
         tags,
         description: description.trim(),
         isHostedLocal: true,
         serverPdfUrl,
-        localBlobUrl: blobUrl,
         uploadedBy: currentUserName,
-        pdfBase64: serverPdfUrl ? undefined : base64Data,
         folderPath: 'Servidor Policial / Documentos',
       };
       onAddFile(newDoc);
@@ -125,6 +132,9 @@ export const UploadPdfModal: React.FC<UploadPdfModalProps> = ({
       setTitle('');
       setDescription('');
       setTagsInput('');
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
       setIsUploading(false);
       onClose();
     } catch (err: any) {
@@ -192,6 +202,7 @@ export const UploadPdfModal: React.FC<UploadPdfModalProps> = ({
                   if (e.target.files && e.target.files[0]) {
                     handleFileChange(e.target.files[0]);
                   }
+                  e.target.value = '';
                 }}
               />
               <div className="w-12 h-12 mx-auto rounded-xl bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center mb-3">

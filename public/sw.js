@@ -1,4 +1,4 @@
-const CACHE_NAME = 'drive-pdf-v4';
+const CACHE_NAME = 'drive-pdf-v5';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -31,9 +31,9 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
 
-  // CRITICAL: NEVER intercept or cache /api/ calls in Service Worker
-  // All backend and database synchronization must pass directly to the server
-  if (url.pathname.startsWith('/api/') || url.pathname === '/api') {
+  // CRITICAL: NEVER intercept or cache /api/ or /uploads/ calls in Service Worker
+  // All backend synchronization and uploaded/deleted PDFs must come directly from the server
+  if (url.pathname.startsWith('/api/') || url.pathname === '/api' || url.pathname.startsWith('/uploads/')) {
     return;
   }
 

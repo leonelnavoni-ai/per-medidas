@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/db.php';
 
+$authCtx = requireAuthPhp($pdo);
 $method = $_SERVER['REQUEST_METHOD'];
 
 try {
@@ -8,7 +9,7 @@ try {
         $docs = [];
         if ($pdo !== null) {
             try {
-                $stmt = $pdo->query("SELECT id, name, file_url as fileUrl, size, mime_type as mimeType, category, status, created_at as createdAt FROM documentos_pdf ORDER BY created_at DESC");
+                $stmt = $pdo->query("SELECT id, name, file_url as fileUrl, file_url as serverPdfUrl, size, mime_type as mimeType, original_name as originalName, uploaded_by as uploadedBy, category, status, created_at as createdAt FROM documentos_pdf ORDER BY created_at DESC");
                 $docs = $stmt->fetchAll();
             } catch (Exception $e) {
                 $docs = readJsonData('documents.json', []);
@@ -30,13 +31,25 @@ try {
             exit();
         }
 
-        $items = isset($docs[0]) ? $docs : [$docs];
+        $isList = isPhpListArray($docs);
+        $items = $isList ? $docs : [$docs];
 
-        $currentDocs = readJsonData('documents.json', []);
-        foreach ($items as $d) {
-            array_unshift($currentDocs, $d);
+        if ($isList) {
+            writeJsonData('documents.json', $items);
+        } else {
+            $currentDocs = readJsonData('documents.json', []);
+            foreach ($items as $d) {
+                $dId = $d['id'] ?? null;
+                $filtered = $dId
+                    ? array_values(array_filter($currentDocs, function ($existing) use ($dId) {
+                        return ($existing['id'] ?? '') !== $dId;
+                    }))
+                    : $currentDocs;
+                array_unshift($filtered, $d);
+                $currentDocs = $filtered;
+            }
+            writeJsonData('documents.json', $currentDocs);
         }
-        writeJsonData('documents.json', $currentDocs);
 
         if ($pdo !== null) {
             try {
@@ -55,7 +68,7 @@ try {
                     $stmt->execute([
                         ':id' => $d['id'] ?? ('doc-' . time() . '-' . rand(100, 999)),
                         ':name' => $d['name'] ?? 'Documento Policial.pdf',
-                        ':file_url' => $d['fileUrl'] ?? $d['url'] ?? '',
+                        ':file_url' => $d['serverPdfUrl'] ?? $d['fileUrl'] ?? $d['url'] ?? '',
                         ':size' => $d['size'] ?? 0,
                         ':mime_type' => $d['mimeType'] ?? 'application/pdf',
                         ':category' => $d['category'] ?? 'Oficio Judicial',
@@ -65,7 +78,7 @@ try {
             } catch (Exception $e) {}
         }
 
-        echo json_encode(['success' => true, 'count' => count($items)]);
+        echo json_encode($isList ? $items : ['success' => true, 'count' => count($items)]);
         exit();
     }
 } catch (Exception $e) {

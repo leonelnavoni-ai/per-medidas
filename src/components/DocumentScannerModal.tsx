@@ -56,15 +56,15 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraRequestIdRef = useRef<number>(0);
 
-  // Start / stop camera stream when modal opens or tab changes
+  // Sync camera facing default when tab changes
   useEffect(() => {
     if (!isOpen) {
       stopCamera();
       return;
     }
 
-    // Set appropriate camera facing default per tab
     if (activeTab === 'person') {
       setCameraFacing('user');
     } else {
@@ -72,25 +72,41 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
     }
   }, [isOpen, activeTab]);
 
-  // Restart camera when facing changes or tab changes if open
+  // Restart camera when facing changes while open
   useEffect(() => {
     if (isOpen) {
       startCamera();
     }
     return () => {
+      cameraRequestIdRef.current++;
       stopCamera();
     };
   }, [isOpen, cameraFacing, activeTab]);
 
   const startCamera = async () => {
+    const requestId = ++cameraRequestIdRef.current;
     stopCamera();
     setCameraError(null);
 
-    // Check mediaDevices support
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setCameraError('El navegador no soporta acceso directo a la cámara. Utilice el botón para tomar o subir foto.');
       return;
     }
+
+    const attachStream = (stream: MediaStream) => {
+      if (cameraRequestIdRef.current !== requestId) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      mediaStreamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        videoRef.current.play().catch(() => {});
+        setIsCameraActive(true);
+      } else {
+        stream.getTracks().forEach((track) => track.stop());
+      }
+    };
 
     try {
       const constraints: MediaStreamConstraints = {
@@ -101,15 +117,8 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
         },
         audio: false,
       };
-
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
-      mediaStreamRef.current = stream;
-
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.play();
-        setIsCameraActive(true);
-      }
+      attachStream(stream);
     } catch (err: any) {
       console.warn('getUserMedia failed with ideal constraints, trying standard:', err);
       try {
@@ -117,13 +126,9 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
           video: { facingMode: cameraFacing },
           audio: false,
         });
-        mediaStreamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play();
-          setIsCameraActive(true);
-        }
+        attachStream(stream);
       } catch (finalErr: any) {
+        if (cameraRequestIdRef.current !== requestId) return;
         console.error('Final getUserMedia error:', finalErr);
         setIsCameraActive(false);
         setCameraError(
@@ -229,6 +234,8 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
       console.error('Error uploading image file:', err);
       setScanStatusMessage('Error al cargar la imagen seleccionada.');
       setIsScanning(false);
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -461,12 +468,24 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
           </div>
 
           {/* SCAN STATUS & PROGRESS */}
-          {isScanning && (
-            <div className="p-3.5 rounded-xl bg-blue-950/60 border border-blue-800/80 text-blue-200 flex items-center gap-3 animate-pulse">
-              <RefreshCw className="w-5 h-5 animate-spin text-blue-400 shrink-0" />
+          {(isScanning || scanStatusMessage) && (
+            <div
+              className={`p-3.5 rounded-xl border flex items-center gap-3 ${
+                isScanning
+                  ? 'bg-blue-950/60 border-blue-800/80 text-blue-200 animate-pulse'
+                  : 'bg-amber-950/60 border-amber-700/80 text-amber-200'
+              }`}
+            >
+              {isScanning ? (
+                <RefreshCw className="w-5 h-5 animate-spin text-blue-400 shrink-0" />
+              ) : (
+                <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0" />
+              )}
               <div className="text-xs">
-                <span className="font-bold block">Analizando documento...</span>
-                <span className="text-blue-300/80 text-[11px]">{scanStatusMessage}</span>
+                <span className="font-bold block">
+                  {isScanning ? 'Analizando documento...' : 'Resultado del escaneo'}
+                </span>
+                <span className="text-[11px] opacity-90">{scanStatusMessage}</span>
               </div>
             </div>
           )}

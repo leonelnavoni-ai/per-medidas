@@ -13,6 +13,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
     exit;
 }
+require_once __DIR__ . '/db.php';
+requireAuthPhp($pdo);
 
 $fileParam = $_GET['file'] ?? $_GET['name'] ?? $_GET['id'] ?? '';
 $download = isset($_GET['download']) && $_GET['download'] === '1';
@@ -52,13 +54,14 @@ foreach ($possibleDirs as $dir) {
 
 // 1. Si existe físicamente en el disco del servidor
 if ($foundFilePath) {
+    $safeHeaderName = str_replace(["\r", "\n", '"'], '', $fileName);
     $fileSize = filesize($foundFilePath);
     header('Content-Type: application/pdf');
     header('Content-Length: ' . $fileSize);
     header('Accept-Ranges: bytes');
     header('Cache-Control: public, max-age=86400');
     $disposition = $download ? 'attachment' : 'inline';
-    header("Content-Disposition: {$disposition}; filename=\"{$fileName}\"");
+    header("Content-Disposition: {$disposition}; filename=\"{$safeHeaderName}\"");
     readfile($foundFilePath);
     exit;
 }
@@ -76,12 +79,12 @@ if (file_exists($measuresFile)) {
             $mServerUrl = $m['serverPdfUrl'] ?? '';
             $mFileName = $m['pdfFileName'] ?? '';
             $mId = $m['id'] ?? '';
-            
+            $mUrlBase = $mServerUrl !== '' ? basename(parse_url($mServerUrl, PHP_URL_PATH) ?: $mServerUrl) : '';
+
             if (
-                basename($mServerUrl) === $fileName ||
-                $mFileName === $fileName ||
-                $mId === $fileName ||
-                (!empty($mServerUrl) && strpos($mServerUrl, $fileName) !== false)
+                ($mUrlBase !== '' && $mUrlBase === $fileName) ||
+                ($mFileName !== '' && basename($mFileName) === $fileName) ||
+                ($mId !== '' && $mId === $fileName)
             ) {
                 if (!empty($m['pdfBase64'])) {
                     $pdfBase64 = $m['pdfBase64'];
@@ -103,12 +106,12 @@ if (!$pdfBase64) {
                 $dServerUrl = $d['serverPdfUrl'] ?? $d['fileUrl'] ?? '';
                 $dFileName = $d['name'] ?? '';
                 $dId = $d['id'] ?? '';
-                
+                $dUrlBase = $dServerUrl !== '' ? basename(parse_url($dServerUrl, PHP_URL_PATH) ?: $dServerUrl) : '';
+
                 if (
-                    basename($dServerUrl) === $fileName ||
-                    $dFileName === $fileName ||
-                    $dId === $fileName ||
-                    (!empty($dServerUrl) && strpos($dServerUrl, $fileName) !== false)
+                    ($dUrlBase !== '' && $dUrlBase === $fileName) ||
+                    ($dFileName !== '' && basename($dFileName) === $fileName) ||
+                    ($dId !== '' && $dId === $fileName)
                 ) {
                     if (!empty($d['pdfBase64'])) {
                         $pdfBase64 = $d['pdfBase64'];
@@ -126,22 +129,25 @@ if ($pdfBase64) {
     if (strpos($pdfBase64, 'base64,') !== false) {
         $pdfBase64 = explode('base64,', $pdfBase64)[1];
     }
-    $decodedBytes = base64_decode($pdfBase64);
-    
-    if ($decodedBytes !== false && strlen($decodedBytes) > 0) {
-        // Auto-reparar guardando el archivo físicamente en el directorio uploads correcto
-        $mainUploadsDir = dirname(__DIR__) . '/uploads/pdfs';
-        if (!is_dir($mainUploadsDir)) {
-            @mkdir($mainUploadsDir, 0755, true);
-        }
-        @file_put_contents($mainUploadsDir . '/' . $fileName, $decodedBytes);
+    $decodedBytes = base64_decode($pdfBase64, true);
 
+    if ($decodedBytes !== false && strlen($decodedBytes) > 4 && strpos($decodedBytes, '%PDF') === 0) {
+        // Auto-reparar guardando el archivo físicamente solo si tiene extensión .pdf válida
+        if (strtolower(pathinfo($fileName, PATHINFO_EXTENSION)) === 'pdf') {
+            $mainUploadsDir = dirname(__DIR__) . '/uploads/pdfs';
+            if (!is_dir($mainUploadsDir)) {
+                @mkdir($mainUploadsDir, 0750, true);
+            }
+            @file_put_contents($mainUploadsDir . '/' . $fileName, $decodedBytes);
+        }
+
+        $safeDisplayName = str_replace(["\r", "\n", '"'], '', basename($displayName));
         header('Content-Type: application/pdf');
         header('Content-Length: ' . strlen($decodedBytes));
         header('Accept-Ranges: bytes');
         header('Cache-Control: public, max-age=86400');
         $disposition = $download ? 'attachment' : 'inline';
-        header("Content-Disposition: {$disposition}; filename=\"{$displayName}\"");
+        header("Content-Disposition: {$disposition}; filename=\"{$safeDisplayName}\"");
         echo $decodedBytes;
         exit;
     }

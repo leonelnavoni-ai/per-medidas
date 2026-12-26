@@ -23,14 +23,14 @@ export function resolveCurrentUser(sender?: UserProfile | null): UserProfile {
     }
   }
   return sender || {
-    id: 'usr-1788786602829',
-    name: 'SARGENTO NAVONI LEONEL',
-    role: 'superadmin',
-    badgeNumber: '30557',
-    department: 'COMISARIA DE MINORIDAD Y VIOLENCIA FAMILIAR',
-    email: 'leonel.navoni@gmail.com',
+    id: 'usr-unknown',
+    name: 'Personal Policial',
+    role: 'viewer',
+    badgeNumber: '',
+    department: 'Comisaría de Minoridad y Violencia Familiar',
+    email: '',
     status: 'active',
-    createdAt: '2026-09-07T13:10:02.829Z',
+    createdAt: new Date().toISOString(),
   };
 }
 
@@ -205,10 +205,14 @@ export function buildUserCredentialsWhatsAppMessage(
 
   // Login credentials
   lines.push('🔑 *DATOS PARA INICIAR SESIÓN:*');
-  const userIdentifier = targetUser.username || targetUser.email.split('@')[0];
+  const userIdentifier = targetUser.username || (targetUser.email ? targetUser.email.split('@')[0] : '');
   lines.push(`• *Usuario:* ${userIdentifier}`);
-  lines.push(`• *Correo oficial:* ${targetUser.email}`);
-  lines.push(`• *Contraseña provisoria:* ${targetUser.password || 'admin123'}`);
+  if (targetUser.email) {
+    lines.push(`• *Correo oficial:* ${targetUser.email}`);
+  }
+  if (targetUser.password) {
+    lines.push(`• *Contraseña provisoria:* ${targetUser.password}`);
+  }
   lines.push('');
 
   // Direct link to access the system
@@ -273,7 +277,7 @@ export function buildPersonIdentificationWhatsAppMessage(
 
   // Personal Identification Details
   lines.push('👤 *DATOS DEL CIUDADANO:*');
-  lines.push(`• *Apellido y Nombres:* ${person.apellidoNombre.toUpperCase()}`);
+  lines.push(`• *Apellido y Nombres:* ${(person.apellidoNombre || 'Sin nombre').toUpperCase()}`);
   lines.push(`• *D.N.I.:* ${person.dni || 'Sin documento al momento del control'}`);
   if (person.alias && person.alias.trim()) {
     lines.push(`• *Apodo / Alias:* "${person.alias.trim()}"`);

@@ -29,6 +29,7 @@ import { JudicialMeasure, PoliceMemo, TipoComisionPolicial, UserProfile } from '
 import { PoliceLogo } from './PoliceLogo';
 import { resolveMeasureLocation } from '../utils/geoUtils';
 import { generatePoliceMemoPdfBlob } from '../utils/pdfGenerator';
+import { fetchWithPhpFallback } from '../services/apiService';
 
 interface PoliceMemosTabProps {
   measures: JudicialMeasure[];
@@ -93,7 +94,7 @@ export const DEPENDENCIAS_VICTORIA = [
   'DIVISIÓN TOXICOLOGÍA',
   'COMISARÍA RINCON DEL DOLL',
   'COMISARÍA LAGUNA DEL PESCADO',
-  'COMISARÍA MOLINO DOLLEZ',
+  'COMISARÍA MOLINO DOLL',
   'COMISARÍA PAJONAL',
   'COMISARÍA MONTOYA',
 ];
@@ -165,14 +166,14 @@ export const generateVictoriaOperationalMemo = (params: VictoriaOperationalMemoP
   ];
   const fechaLarga = `${d.getDate()} de ${MONTHS_ES[d.getMonth()]} de ${d.getFullYear()}`;
 
-  const lugar = params.domicilioComision?.trim() || 'Calle Maipú y Los Horneros';
-  
-  const personaTexto = params.personaDetalle?.trim() || params.damnificado?.trim() || 'CHEVASCO BERNARDO DAMIAN, DNI 34.605.353, de 36 años.';
-  const etiquetaPersona = params.tipoPersona?.trim() || (personaTexto.toLowerCase().includes('sánchez') || hecho.toLowerCase().includes('desobediencia') ? 'Detenido' : 'DAMNIFICADO');
+  const lugar = params.domicilioComision?.trim() || 'Lugar no especificado';
 
-  const sinopsis = params.sinopsis?.trim() || 'momentos en que la propiedad estaba deshabitada dos masculinos desconocidos con los rostros cubiertos y con guantes puestos irrumpieron en el domicilio rompieron una ventana trasera, dónde en una de las habitaciones sustrajeron únicamente una mochila que contenía $25.000.000 pesos argentinos y 10.000 dólares.';
-  const jer = params.jerarquia?.trim() || 'Sub Comisario';
-  const nom = params.nombre?.trim() || 'BUSTOS Alejandro';
+  const personaTexto = params.personaDetalle?.trim() || params.damnificado?.trim() || 'Sin datos consignados';
+  const etiquetaPersona = params.tipoPersona?.trim() || (hecho.toLowerCase().includes('desobediencia') ? 'Detenido' : 'DAMNIFICADO');
+
+  const sinopsis = params.sinopsis?.trim() || 'Sin sinopsis consignada.';
+  const jer = params.jerarquia?.trim() || '';
+  const nom = params.nombre?.trim() || '';
 
   // Líneas de encabezado institucional
   let encabezadoBloque = '';
@@ -333,7 +334,7 @@ export const PoliceMemosTab: React.FC<PoliceMemosTabProps> = ({
         legajo: currentUser?.badgeNumber || '',
         name: currentUser?.name || '',
       });
-      const res = await fetch(`/api/memos?${queryParams.toString()}`);
+      const res = await fetchWithPhpFallback(`/api/memos?${queryParams.toString()}`);
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
@@ -791,6 +792,7 @@ ${resultadoIntervencion || 'Sin novedad'}
       movilPolicial,
       oficialACargo: `${jerarquiaFuncionario} ${nombreFuncionario}${legajoFuncionario ? ` (Leg. ${legajoFuncionario})` : ''}`,
       jerarquia: jerarquiaFuncionario,
+      nombre: nombreFuncionario,
       legajo: legajoFuncionario,
       motivoComision: hecho || motivoComision,
       relatoHechos: finalRelato,
@@ -814,7 +816,7 @@ ${resultadoIntervencion || 'Sin novedad'}
 
     setSavingMemo(true);
     try {
-      const res = await fetch('/api/memos', {
+      const res = await fetchWithPhpFallback('/api/memos', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newMemo),
@@ -845,8 +847,9 @@ ${resultadoIntervencion || 'Sin novedad'}
         const queryParams = new URLSearchParams({
           userId: currentUser?.id || '',
           role: currentUser?.role || 'viewer',
+          legajo: currentUser?.badgeNumber || '',
         });
-        const res = await fetch(`/api/memos/${id}?${queryParams.toString()}`, {
+        const res = await fetchWithPhpFallback(`/api/memos/${encodeURIComponent(id)}?${queryParams.toString()}`, {
           method: 'DELETE',
         });
 
@@ -1819,8 +1822,14 @@ ${resultadoIntervencion || 'Sin novedad'}
                             jerarquia: memo.jerarquia,
                             nombre: memo.nombre,
                           });
-                          navigator.clipboard.writeText(text);
-                          alert('¡Memo formato oficial Victoria copiado al portapapeles!');
+                          if (navigator.clipboard?.writeText) {
+                            navigator.clipboard.writeText(text).then(
+                              () => alert('¡Memo formato oficial Victoria copiado al portapapeles!'),
+                              () => alert('No se pudo copiar automáticamente. Copie el texto manualmente.')
+                            );
+                          } else {
+                            alert('El navegador no permite copiar automáticamente en este contexto.');
+                          }
                         }}
                         className="px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center gap-1 cursor-pointer"
                         title="Copiar memo en formato oficial Victoria para WhatsApp"
@@ -1847,7 +1856,7 @@ ${resultadoIntervencion || 'Sin novedad'}
                             jerarquia: memo.jerarquia,
                             nombre: memo.nombre,
                           });
-                          window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank');
+                          window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
                         }}
                         className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold flex items-center gap-1 cursor-pointer"
                         title="Enviar por WhatsApp"
@@ -1858,9 +1867,11 @@ ${resultadoIntervencion || 'Sin novedad'}
 
                       <button
                         onClick={() => {
+                          const d = new Date(memo.fechaHora);
+                          const formattedFecha = !isNaN(d.getTime()) ? d.toLocaleString('es-AR') : (memo.fechaHora || '');
                           const blob = generatePoliceMemoPdfBlob({
                             numeroMemo: memo.numeroMemo,
-                            fechaHora: new Date(memo.fechaHora).toLocaleString('es-AR'),
+                            fechaHora: formattedFecha,
                             departamental: memo.jefatura || 'Jefatura Departamental Victoria',
                             dependencia: memo.dependencia,
                             oficialACargo: memo.oficialACargo,
@@ -1879,10 +1890,11 @@ ${resultadoIntervencion || 'Sin novedad'}
                           const url = URL.createObjectURL(blob);
                           const a = document.createElement('a');
                           a.href = url;
-                          a.download = `${memo.numeroMemo.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
+                          a.download = `${(memo.numeroMemo || 'memo').replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
                           document.body.appendChild(a);
                           a.click();
                           document.body.removeChild(a);
+                          setTimeout(() => URL.revokeObjectURL(url), 1000);
                         }}
                         className="px-2 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 text-xs font-semibold flex items-center gap-1 cursor-pointer"
                         title="Descargar este memo en PDF"

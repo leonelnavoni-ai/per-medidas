@@ -3,6 +3,14 @@
   RewriteEngine On
   RewriteBase /
 
+  # Forward Authorization header to PHP (required on cPanel Apache CGI/FastCGI)
+  RewriteCond %{HTTP:Authorization} .
+  RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+  # Block direct access to sensitive data and config files
+  RewriteRule ^api/data/ - [F,L]
+  RewriteRule ^api/config.*\.php$ - [F,L]
+
   # Allow direct access to existing files and directories (including /api/ and uploads)
   RewriteCond %{REQUEST_FILENAME} -f [OR]
   RewriteCond %{REQUEST_FILENAME} -d
@@ -11,11 +19,17 @@
   # Specific API Endpoints
   RewriteRule ^api/health/?$ api/health.php [L,QSA]
   RewriteRule ^api/login/?$ api/login.php [L,QSA]
+  RewriteRule ^api/logout/?$ api/logout.php [L,QSA]
   RewriteRule ^api/users/?(.*)$ api/users.php [L,QSA]
   RewriteRule ^api/measures/?(.*)$ api/measures.php [L,QSA]
   RewriteRule ^api/identifications/?(.*)$ api/identifications.php [L,QSA]
   RewriteRule ^api/upload-pdf/?$ api/upload-pdf.php [L,QSA]
+  RewriteRule ^api/upload_pdf/?$ api/upload-pdf.php [L,QSA]
+  RewriteRule ^api/delete-pdf/?$ api/delete-pdf.php [L,QSA]
   RewriteRule ^api/documents/?(.*)$ api/documents.php [L,QSA]
+  RewriteRule ^api/audit/?(.*)$ api/audit.php [L,QSA]
+  RewriteRule ^api/backup/?(.*)$ api/backup.php [L,QSA]
+  RewriteRule ^api/memos/?(.*)$ api/memos.php [L,QSA]
   RewriteRule ^api/pdf/?(.*)$ api/pdf.php [L,QSA]
 
   # Dedicated PDF streaming and fallback handler

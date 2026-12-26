@@ -57,17 +57,7 @@ try {
         }
     }
 
-    // 3. Fallback especial para Superadmin maestro Leonel Navoni (30557 / admin)
-    if (!$user && (strtolower($identifier) === 'admin' || $identifier === '30557' || strtolower($identifier) === 'leonel.navoni@gmail.com')) {
-        $jsonUsers = readJsonData('users.json', []);
-        foreach ($jsonUsers as $u) {
-            if (($u['role'] ?? '') === 'superadmin' || ($u['id'] ?? '') === 'usr-1788786602829' || ($u['id'] ?? '') === 'usr-1') {
-                $user = $u;
-                break;
-            }
-        }
-    }
-
+    // 3. Validar existencia y estado
     if (!$user) {
         http_response_code(401);
         echo json_encode(['error' => 'Usuario o legajo no encontrado en la base de datos policial.']);
@@ -80,17 +70,15 @@ try {
         exit();
     }
 
-    // 4. Validación de contraseña
-    $storedPass = trim($user['password'] ?? '');
-    $isValid = ($password === $storedPass) || (strtolower($password) === strtolower($storedPass));
-
-    // Claves maestras del superadministrador
-    if (!$isValid && ($user['role'] ?? '') === 'superadmin') {
-        $pLower = strtolower($password);
-        if ($pLower === 'almorial1' || $pLower === 'almorial' || $pLower === 'navoni30557' || $password === 'NAVONI30557') {
-            $isValid = true;
-        }
+    // 4. Validación de contraseña (hash bcrypt/argon2 o comparación exacta heredada con hash_equals)
+    $storedPass = (string)($user['password'] ?? '');
+    if ($storedPass === '') {
+        http_response_code(401);
+        echo json_encode(['error' => 'La cuenta no tiene contraseña configurada. Contacte al Administrador.']);
+        exit();
     }
+    $isHashed = strpos($storedPass, '$2y$') === 0 || strpos($storedPass, '$2a$') === 0 || strpos($storedPass, '$argon2') === 0;
+    $isValid = $isHashed ? password_verify($password, $storedPass) : hash_equals($storedPass, $password);
 
     if (!$isValid) {
         http_response_code(401);
@@ -98,42 +86,64 @@ try {
         exit();
     }
 
-    // 5. Actualizar última conexión
+    // 5. Actualizar última conexión y migrar contraseña legacy a bcrypt
     $now = date('c');
     $user['lastLogin'] = $now;
+    $upgradedHash = $isHashed ? $storedPass : password_hash($password, PASSWORD_BCRYPT);
 
     // Actualizar en JSON
     $jsonUsers = readJsonData('users.json', []);
     foreach ($jsonUsers as &$ju) {
-        if ($ju['id'] === $user['id']) {
+        if (($ju['id'] ?? '') === $user['id']) {
             $ju['lastLogin'] = $now;
+            if (!$isHashed) {
+                $ju['password'] = $upgradedHash;
+            }
             break;
         }
     }
+    unset($ju);
     writeJsonData('users.json', $jsonUsers);
 
     // Actualizar en SQL si está conectado
     if ($pdo !== null) {
         try {
-            $updateStmt = $pdo->prepare("UPDATE usuarios SET last_login = NOW() WHERE id = :id");
-            $updateStmt->execute([':id' => $user['id']]);
+            if (!$isHashed) {
+                $updateStmt = $pdo->prepare("UPDATE usuarios SET last_login = NOW(), password = :pass WHERE id = :id");
+                $updateStmt->execute([':pass' => $upgradedHash, ':id' => $user['id']]);
+            } else {
+                $updateStmt = $pdo->prepare("UPDATE usuarios SET last_login = NOW() WHERE id = :id");
+                $updateStmt->execute([':id' => $user['id']]);
+            }
         } catch (Exception $e) {}
     }
 
+    $responseUser = [
+        'id' => $user['id'],
+        'username' => $user['username'] ?? $user['badgeNumber'] ?? '',
+        'name' => $user['name'],
+        'email' => $user['email'] ?? '',
+        'role' => $user['role'],
+        'badgeNumber' => $user['badgeNumber'] ?? $user['badge_number'] ?? '',
+        'department' => $user['department'] ?? 'Comisaría de Minoridad y V. Familiar',
+        'status' => $user['status'] ?? 'active',
+        'createdAt' => $user['createdAt'] ?? $user['created_at'] ?? $now,
+        'lastLogin' => $user['lastLogin'],
+    ];
+    if (isset($user['customPermissions'])) {
+        $responseUser['customPermissions'] = $user['customPermissions'];
+    }
+    if (isset($user['avatarUrl'])) {
+        $responseUser['avatarUrl'] = $user['avatarUrl'];
+    }
+
+    $token = createSessionTokenPhp($responseUser);
+    setSessionCookiePhp($token);
+
     echo json_encode([
         'success' => true,
-        'user' => [
-            'id' => $user['id'],
-            'username' => $user['username'] ?? $user['badgeNumber'] ?? '',
-            'name' => $user['name'],
-            'email' => $user['email'] ?? '',
-            'role' => $user['role'],
-            'badgeNumber' => $user['badgeNumber'] ?? $user['badge_number'] ?? '',
-            'department' => $user['department'] ?? 'Comisaría de Minoridad y V. Familiar',
-            'status' => $user['status'] ?? 'active',
-            'lastLogin' => $user['lastLogin']
-        ],
-        'token' => 'auth_' . bin2hex(random_bytes(16))
+        'user' => $responseUser,
+        'token' => $token,
     ]);
 
 } catch (Exception $e) {

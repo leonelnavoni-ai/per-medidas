@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Search,
   X,
@@ -10,6 +10,9 @@ import {
   Shield,
   FileText,
   Calendar,
+  CalendarPlus,
+  ClipboardCheck,
+  Printer,
   Building2,
   Lock,
   ArrowUpDown,
@@ -32,12 +35,14 @@ import {
   MapPin,
   Navigation,
   Compass,
+  MoreHorizontal,
 } from 'lucide-react';
 import { JudicialMeasure, PermissionSet, UserProfile } from '../types';
 import { WhatsAppShareModal } from './WhatsAppShareModal';
 import { VictimLocationModal } from './VictimLocationModal';
-import { getMeasureExpirationInfo } from '../utils/dateCalculations';
-import { resolveMeasureLocation, GeoLocation } from '../utils/geoUtils';
+import { RenewMeasureModal, ControlLogModal } from './MeasureQuickActionModals';
+import { getMeasureExpirationInfo, parseDateFlexible } from '../utils/dateCalculations';
+import { resolveMeasureLocation, GeoLocation, isValidGpsCoordinate } from '../utils/geoUtils';
 
 interface JudicialMeasuresExplorerProps {
   measures: JudicialMeasure[];
@@ -51,6 +56,7 @@ interface JudicialMeasuresExplorerProps {
   onBulkDeleteExpired?: (measures: JudicialMeasure[]) => void;
   onOpenMapTab?: (measure: JudicialMeasure) => void;
   onOpenPoliceMemo?: (measure: JudicialMeasure) => void;
+  onUpdateMeasure?: (updated: JudicialMeasure) => Promise<void> | void;
   userLocation?: GeoLocation | null;
   onUpdateMeasureLocation?: (
     measure: JudicialMeasure,
@@ -76,19 +82,25 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
   onBulkDeleteExpired,
   onOpenMapTab,
   onOpenPoliceMemo,
+  onUpdateMeasure,
   userLocation = null,
   onUpdateMeasureLocation,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [locationModalMeasure, setLocationModalMeasure] = useState<JudicialMeasure | null>(null);
+  const [renewModalMeasure, setRenewModalMeasure] = useState<JudicialMeasure | null>(null);
+  const [controlModalMeasure, setControlModalMeasure] = useState<JudicialMeasure | null>(null);
   const [filterTipo, setFilterTipo] = useState('Todos');
   const [filterJuzgado, setFilterJuzgado] = useState('Todos');
   const [filterReciproca, setFilterReciproca] = useState('Todos');
   const [filterVigencia, setFilterVigencia] = useState('Todos');
   const [filterPdf, setFilterPdf] = useState<'Todos' | 'con_pdf' | 'sin_pdf'>('Todos');
+  const [filterGps, setFilterGps] = useState<'Todos' | 'con_gps' | 'sin_gps'>('Todos');
+  const [sortBy, setSortBy] = useState<'exp_asc' | 'newest' | 'oldest' | 'victima_asc' | 'oficio_asc'>('exp_asc');
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('cards');
   const [currentPage, setCurrentPage] = useState(1);
   const [whatsAppMeasure, setWhatsAppMeasure] = useState<JudicialMeasure | null>(null);
+  const [openCardMenuId, setOpenCardMenuId] = useState<string | null>(null);
   const [showExpiredPanel, setShowExpiredPanel] = useState(true);
   const [showExpiredListDetail, setShowExpiredListDetail] = useState(true);
   const [dismissedExpiredIds, setDismissedExpiredIds] = useState<string[]>(() => {
@@ -99,10 +111,55 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
       return [];
     }
   });
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const itemsPerPage = 15;
 
+  // Keyboard shortcuts: / or Ctrl+K focuses search
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
+      const isInput = tag === 'input' || tag === 'textarea' || tag === 'select';
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key === '/' && !isInput && !whatsAppMeasure && !locationModalMeasure && !renewModalMeasure && !controlModalMeasure) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [whatsAppMeasure, locationModalMeasure, renewModalMeasure, controlModalMeasure]);
+
+  useEffect(() => {
+    if (!openCardMenuId) return;
+    const closeMenu = () => setOpenCardMenuId(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenCardMenuId(null);
+    };
+    window.addEventListener('click', closeMenu);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', closeMenu);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [openCardMenuId]);
+
   // Determine Administrator privileges (Exclusive for measure deletion and management)
-  const isAdmin = currentUser.role === 'admin' || currentUser.role === 'superadmin' || userPermissions.canDelete;
+  const isAdmin = currentUser.role === 'admin' || currentUser.role === 'superadmin';
+  // Only editor, admin, or superadmin can load, modify, or renew judicial measures
+  const canModifyMeasures =
+    (currentUser.role === 'editor' || currentUser.role === 'admin' || currentUser.role === 'superadmin') &&
+    (userPermissions.canEdit || userPermissions.canUpload);
+
+  // Server-persisted archived IDs combined with any legacy localStorage IDs
+  const archivedIdSet = useMemo(() => {
+    const s = new Set<string>(dismissedExpiredIds);
+    measures.forEach((m) => {
+      if (m.expiredStatus === 'archived') s.add(m.id);
+    });
+    return s;
+  }, [measures, dismissedExpiredIds]);
 
   // Expired, Expiring Soon, and Active measures categorization
   const expiredMeasures = useMemo(() => {
@@ -120,8 +177,14 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
     });
   }, [measures]);
 
-  // Handle keeping an expired measure in archive without deleting
-  const handleKeepSingleExpired = (id: string) => {
+  const missingPdfCount = useMemo(() => measures.filter((m) => !m.hasCustomPdf).length, [measures]);
+  const missingGpsCount = useMemo(
+    () => measures.filter((m) => !isValidGpsCoordinate(m.latVictima, m.lngVictima)).length,
+    [measures]
+  );
+
+  // Handle keeping an expired measure in archive without deleting (persisted to server!)
+  const handleKeepSingleExpired = async (id: string) => {
     setDismissedExpiredIds((prev) => {
       const updated = Array.from(new Set([...prev, id]));
       try {
@@ -129,10 +192,19 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
       } catch {}
       return updated;
     });
+    const target = measures.find((m) => m.id === id);
+    if (target && onUpdateMeasure) {
+      await onUpdateMeasure({
+        ...target,
+        expiredStatus: 'archived',
+        archivedAt: new Date().toISOString(),
+        archivedBy: currentUser.name,
+      });
+    }
   };
 
   // Handle keeping all expired measures
-  const handleKeepAllExpired = () => {
+  const handleKeepAllExpired = async () => {
     const allIds = expiredMeasures.map((m) => m.id);
     setDismissedExpiredIds((prev) => {
       const updated = Array.from(new Set([...prev, ...allIds]));
@@ -141,11 +213,23 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
       } catch {}
       return updated;
     });
+    if (onUpdateMeasure) {
+      for (const m of expiredMeasures) {
+        if (m.expiredStatus !== 'archived') {
+          await onUpdateMeasure({
+            ...m,
+            expiredStatus: 'archived',
+            archivedAt: new Date().toISOString(),
+            archivedBy: currentUser.name,
+          });
+        }
+      }
+    }
     setShowExpiredPanel(false);
   };
 
   // Measures that still need admin review
-  const unreviewedExpiredCount = expiredMeasures.filter((m) => !dismissedExpiredIds.includes(m.id)).length;
+  const unreviewedExpiredCount = expiredMeasures.filter((m) => !archivedIdSet.has(m.id)).length;
 
   // Extract unique Courts
   const courtOptions = useMemo(() => {
@@ -225,7 +309,7 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
         if (!exp.isExpired) return false;
       } else if (filterVigencia === 'vigente') {
         const exp = getMeasureExpirationInfo(m.fechaHasta);
-        if (exp.status !== 'vigente') return false;
+        if (exp.status !== 'vigente' && exp.status !== 'duracion_causa') return false;
       } else if (filterVigencia === 'causa') {
         const exp = getMeasureExpirationInfo(m.fechaHasta);
         if (exp.status !== 'duracion_causa') return false;
@@ -234,7 +318,7 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
         if (exp.status === 'duracion_causa' || exp.status === 'sin_fecha') return false;
       }
 
-      // Filter PDF en Drive
+      // Filter PDF en Servidor
       if (filterPdf === 'con_pdf' && !m.hasCustomPdf) {
         return false;
       }
@@ -242,9 +326,46 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
         return false;
       }
 
+      // Filter GPS fijado
+      const hasGps = isValidGpsCoordinate(m.latVictima, m.lngVictima);
+      if (filterGps === 'con_gps' && !hasGps) {
+        return false;
+      }
+      if (filterGps === 'sin_gps' && hasGps) {
+        return false;
+      }
+
       return true;
+    }).sort((a, b) => {
+      if (sortBy === 'victima_asc') {
+        return (a.victima || '').localeCompare(b.victima || '', 'es');
+      }
+      if (sortBy === 'oficio_asc') {
+        return (a.nroOficio || '').localeCompare(b.nroOficio || '', 'es', { numeric: true });
+      }
+      if (sortBy === 'oldest' || sortBy === 'newest') {
+        const ta = parseDateFlexible(a.fechaDesde || a.timestamp)?.getTime() || 0;
+        const tb = parseDateFlexible(b.fechaDesde || b.timestamp)?.getTime() || 0;
+        return sortBy === 'newest' ? tb - ta : ta - tb;
+      }
+      // Default: exp_asc (próximas a vencer primero)
+      const ea = getMeasureExpirationInfo(a.fechaHasta);
+      const eb = getMeasureExpirationInfo(b.fechaHasta);
+      const rank = (e: ReturnType<typeof getMeasureExpirationInfo>) => {
+        if (e.isExpiringSoon) return 0;
+        if (e.status === 'vigente') return 1;
+        if (e.status === 'duracion_causa') return 2;
+        if (e.isExpired) return 3;
+        return 4;
+      };
+      const ra = rank(ea);
+      const rb = rank(eb);
+      if (ra !== rb) return ra - rb;
+      const da = parseDateFlexible(a.fechaHasta)?.getTime() || Number.MAX_SAFE_INTEGER;
+      const db = parseDateFlexible(b.fechaHasta)?.getTime() || Number.MAX_SAFE_INTEGER;
+      return da - db;
     });
-  }, [measures, searchTerm, filterTipo, filterJuzgado, filterReciproca, filterVigencia, filterPdf]);
+  }, [measures, searchTerm, filterTipo, filterJuzgado, filterReciproca, filterVigencia, filterPdf, filterGps, sortBy]);
 
   // Pagination
   const totalPages = Math.ceil(filteredMeasures.length / itemsPerPage) || 1;
@@ -260,18 +381,73 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
     setFilterReciproca('Todos');
     setFilterVigencia('Todos');
     setFilterPdf('Todos');
+    setFilterGps('Todos');
+    setSortBy('exp_asc');
     setCurrentPage(1);
   };
 
-  const isFiltered = 
-    searchTerm.trim() !== '' || 
-    filterTipo !== 'Todos' || 
-    filterJuzgado !== 'Todos' || 
+  const isFiltered =
+    searchTerm.trim() !== '' ||
+    filterTipo !== 'Todos' ||
+    filterJuzgado !== 'Todos' ||
     filterReciproca !== 'Todos' ||
     filterVigencia !== 'Todos' ||
-    filterPdf !== 'Todos';
+    filterPdf !== 'Todos' ||
+    filterGps !== 'Todos';
+
+  const printShiftSheet = () => {
+    const esc = (v: unknown) =>
+      String(v ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    const win = window.open('', '_blank', 'width=1024,height=768');
+    if (!win) {
+      alert('Permití las ventanas emergentes para imprimir el parte de recorrida.');
+      return;
+    }
+    const rowsHtml = filteredMeasures
+      .map(
+        (m, idx) => `
+      <tr>
+        <td>${idx + 1}</td>
+        <td><strong>${esc(m.nroOficio)}</strong></td>
+        <td>${esc(m.victima)}</td>
+        <td>${esc(m.victimario)}</td>
+        <td>${esc(m.tipoMedida)}</td>
+        <td>${esc(m.domicilioVictima || 'Sin domicilio')} (${esc(m.ciudadVictima || 'Victoria')})</td>
+        <td>${esc(m.fechaHasta || 'S/F')}</td>
+        <td style="width:90px"></td>
+      </tr>`
+      )
+      .join('');
+    win.document.write(`<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Parte de Recorrida - PER-Medidas</title>
+      <style>
+        body { font-family: Arial, sans-serif; margin: 18px; color: #111; }
+        h1 { font-size: 16px; margin: 0 0 4px; }
+        .meta { font-size: 11px; color: #555; margin-bottom: 12px; }
+        table { width: 100%; border-collapse: collapse; font-size: 10px; }
+        th, td { border: 1px solid #999; padding: 5px 6px; text-align: left; vertical-align: top; }
+        th { background: #e9eef5; font-weight: bold; }
+        @media print { .no-print { display: none; } body { margin: 8px; } }
+      </style></head><body>
+      <div class="no-print" style="margin-bottom:10px"><button onclick="window.print()" style="padding:6px 12px;font-weight:bold;cursor:pointer">Imprimir / Guardar PDF</button></div>
+      <h1>Comisaría de Minoridad y Violencia Familiar — Parte de Recorrida de Medidas</h1>
+      <div class="meta">Fecha: ${esc(new Date().toLocaleString('es-AR'))} • Funcionario: ${esc(currentUser.name)} • Total en listado: ${filteredMeasures.length}</div>
+      <table><thead><tr><th>#</th><th>Oficio</th><th>Víctima</th><th>Victimario</th><th>Medida</th><th>Domicilio / Zona</th><th>Vence</th><th>Control / Firma</th></tr></thead>
+      <tbody>${rowsHtml || '<tr><td colspan="8">Sin registros para los filtros seleccionados.</td></tr>'}</tbody></table>
+      </body></html>`);
+    win.document.close();
+  };
 
   const exportToCsv = () => {
+    const csvCell = (val: unknown) => {
+      const str = String(val ?? '');
+      const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+      return `"${neutralized.replace(/"/g, '""')}"`;
+    };
+
     const headers = [
       'Fecha Carga',
       'Apellido y Nombre de la víctima',
@@ -285,29 +461,31 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
     ];
 
     const rows = filteredMeasures.map((m) => [
-      `"${m.timestamp}"`,
-      `"${m.victima}"`,
-      `"${m.tipoMedida}"`,
-      `"${m.fechaDesde}"`,
-      `"${m.fechaHasta}"`,
-      `"${m.victimario}"`,
-      `"${m.nroOficio}"`,
-      `"${m.provenienteDe}"`,
-      `"${m.medidaReciproca}"`,
+      csvCell(m.timestamp),
+      csvCell(m.victima),
+      csvCell(m.tipoMedida),
+      csvCell(m.fechaDesde),
+      csvCell(m.fechaHasta),
+      csvCell(m.victimario),
+      csvCell(m.nroOficio),
+      csvCell(m.provenienteDe),
+      csvCell(m.medidaReciproca),
     ]);
 
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const csvContent = '\uFEFF' + [headers.map(csvCell).join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `registro_medidas_judiciales_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const getMeasureBadgeStyle = (tipo: string) => {
-    const t = tipo.toLowerCase();
+  const getMeasureBadgeStyle = (tipo?: string | null) => {
+    const t = (tipo || '').toLowerCase();
     if (t.includes('exclusion') || t.includes('exclusión')) {
       return 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-900';
     }
@@ -339,7 +517,7 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
 
           <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
             {/* Create New Measure Button */}
-            {userPermissions.canUpload ? (
+            {canModifyMeasures ? (
               <button
                 id="btn-cargar-nueva-medida"
                 onClick={onOpenCreate}
@@ -367,6 +545,16 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
             >
               <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               <span className="hidden sm:inline">Exportar CSV</span>
+            </button>
+
+            {/* Print shift report */}
+            <button
+              onClick={printShiftSheet}
+              className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1.5 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
+              title="Imprimir parte de recorrida con las medidas filtradas"
+            >
+              <Printer className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <span className="hidden sm:inline">Imprimir Parte</span>
             </button>
 
             {/* View Switcher */}
@@ -521,6 +709,42 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
             <span className="text-[10px] text-blue-600/80 dark:text-blue-400 ml-1">adjuntos</span>
           </button>
         </div>
+
+        {/* Audit Quick Filter Chips (Missing PDF / Missing GPS) */}
+        <div className="flex flex-wrap items-center gap-2 pt-3 text-[11px]">
+          <span className="text-slate-400 font-semibold">Faltantes:</span>
+          <button
+            type="button"
+            onClick={() => {
+              setFilterPdf(filterPdf === 'sin_pdf' ? 'Todos' : 'sin_pdf');
+              setCurrentPage(1);
+            }}
+            className={`px-2.5 py-1 rounded-full font-semibold border transition-all cursor-pointer ${
+              filterPdf === 'sin_pdf'
+                ? 'bg-amber-600 text-white border-amber-600'
+                : 'bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/60 hover:bg-amber-100'
+            }`}
+          >
+            Sin PDF adjunto ({missingPdfCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setFilterGps(filterGps === 'sin_gps' ? 'Todos' : 'sin_gps');
+              setCurrentPage(1);
+            }}
+            className={`px-2.5 py-1 rounded-full font-semibold border transition-all cursor-pointer ${
+              filterGps === 'sin_gps'
+                ? 'bg-rose-600 text-white border-rose-600'
+                : 'bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800/60 hover:bg-rose-100'
+            }`}
+          >
+            Sin GPS fijado ({missingGpsCount})
+          </button>
+          <span className="ml-auto hidden sm:inline text-slate-400">
+            Atajos: <kbd className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px]">/</kbd> buscar • <kbd className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px]">Enter</kbd> abrir único PDF
+          </span>
+        </div>
       </div>
 
       {/* PANEL EXCLUSIVO PARA ADMINISTRADORES: GESTIÓN DE MEDIDAS VENCIDAS (BORRAR O DEJARLAS) */}
@@ -586,7 +810,7 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
             <div className="space-y-2 pt-1 max-h-80 overflow-y-auto pr-1">
               {expiredMeasures.map((m) => {
                 const exp = getMeasureExpirationInfo(m.fechaHasta);
-                const isDismissed = dismissedExpiredIds.includes(m.id);
+                const isDismissed = archivedIdSet.has(m.id);
 
                 return (
                   <div
@@ -687,18 +911,28 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
               <Search className="w-5 h-5" />
             </div>
             <input
+              ref={searchInputRef}
               type="text"
               value={searchTerm}
               onChange={(e) => {
                 setSearchTerm(e.target.value);
                 setCurrentPage(1);
               }}
-              placeholder="Buscar por Víctima, Victimario, N° de Oficio, Expediente, Juzgado, Fecha o archivo PDF..."
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && filteredMeasures.length === 1) {
+                  e.preventDefault();
+                  onViewPdf(filteredMeasures[0]);
+                }
+              }}
+              placeholder="Buscar por Víctima, Victimario, N° de Oficio, Expediente, Juzgado, Fecha o archivo PDF... (/ o Ctrl+K)"
               className="w-full pl-10 pr-10 py-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
             />
             {searchTerm && (
               <button
-                onClick={() => setSearchTerm('')}
+                onClick={() => {
+                  setSearchTerm('');
+                  setCurrentPage(1);
+                }}
                 className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
               >
                 <X className="w-4 h-4" />
@@ -724,7 +958,7 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
         </div>
 
         {/* Filter Dropdowns Row */}
-        <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5 pt-1 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-1 text-xs">
           
           {/* Tipo de Medida */}
           <div>
@@ -823,6 +1057,27 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
               <option value="Todos">Todos los oficios</option>
               <option value="con_pdf">Con PDF en servidor</option>
               <option value="sin_pdf">Sin PDF adjunto</option>
+            </select>
+          </div>
+
+          {/* Ordenamiento */}
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+              Ordenar por:
+            </label>
+            <select
+              value={sortBy}
+              onChange={(e) => {
+                setSortBy(e.target.value as any);
+                setCurrentPage(1);
+              }}
+              className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
+            >
+              <option value="exp_asc">Próximas a vencer</option>
+              <option value="newest">Más recientes</option>
+              <option value="oldest">Más antiguas</option>
+              <option value="victima_asc">Víctima (A-Z)</option>
+              <option value="oficio_asc">N° de Oficio</option>
             </select>
           </div>
 
@@ -1022,8 +1277,35 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
                               <Download className="w-3.5 h-3.5" />
                             </button>
 
-                            {/* Actualizar / Editar (if allowed) */}
-                            {userPermissions.canEdit && (
+                            {/* Controles de consigna / recorrida */}
+                            {onUpdateMeasure && (
+                              <button
+                                onClick={() => setControlModalMeasure(m)}
+                                className="p-1.5 rounded-lg bg-teal-50 text-teal-700 hover:bg-teal-100 dark:bg-teal-950/60 dark:text-teal-300 border border-teal-200 dark:border-teal-800 transition-colors cursor-pointer relative"
+                                title={`Registrar / ver controles de consigna (${m.controlLogs?.length || 0})`}
+                              >
+                                <ClipboardCheck className="w-3.5 h-3.5" />
+                                {(m.controlLogs?.length || 0) > 0 && (
+                                  <span className="absolute -top-1.5 -right-1.5 text-[9px] font-bold bg-teal-600 text-white rounded-full px-1 leading-tight">
+                                    {m.controlLogs?.length}
+                                  </span>
+                                )}
+                              </button>
+                            )}
+
+                            {/* Prorrogar / Renovar en 1 clic (Solo Editor / Administrador) */}
+                            {canModifyMeasures && onUpdateMeasure && (
+                              <button
+                                onClick={() => setRenewModalMeasure(m)}
+                                className="p-1.5 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 transition-colors cursor-pointer"
+                                title="Prorrogar / renovar medida (+30 / +60 / +90 días)"
+                              >
+                                <CalendarPlus className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+
+                            {/* Actualizar / Editar (Solo Editor / Administrador) */}
+                            {canModifyMeasures && (
                               <button
                                 onClick={() => onOpenEdit(m)}
                                 className="p-1.5 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-900/30 dark:text-emerald-300 dark:hover:bg-emerald-900/60 transition-colors cursor-pointer"
@@ -1084,11 +1366,19 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {paginatedMeasures.map((m) => {
               const exp = getMeasureExpirationInfo(m.fechaHasta);
+              const urgencyAccent = exp.isExpired
+                ? 'border-l-4 border-l-rose-500'
+                : exp.isExpiringSoon
+                ? 'border-l-4 border-l-amber-500'
+                : exp.status === 'vigente' || exp.status === 'duracion_causa'
+                ? 'border-l-4 border-l-emerald-500'
+                : 'border-l-4 border-l-slate-300 dark:border-l-slate-700';
+
               const cardBorderClass = exp.isExpiringSoon
-                ? 'border-2 border-amber-400 dark:border-amber-500 shadow-md shadow-amber-500/10 ring-1 ring-amber-400/30'
+                ? `border border-amber-300 dark:border-amber-600 shadow-md shadow-amber-500/10 ${urgencyAccent}`
                 : exp.isExpired
-                ? 'border-2 border-rose-400 dark:border-rose-600 shadow-xs'
-                : 'border border-slate-200 dark:border-slate-800';
+                ? `border border-rose-300 dark:border-rose-700 shadow-xs ${urgencyAccent}`
+                : `border border-slate-200 dark:border-slate-800 ${urgencyAccent}`;
 
               return (
                 <div 
@@ -1221,95 +1511,150 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
                       <span className="text-[11px] text-slate-400">{m.timestamp.split(' ')[0]}</span>
                     </div>
 
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {/* Botón Ver y Modificar Ubicación en Google Maps */}
-                      <button
-                        onClick={() => setLocationModalMeasure(m)}
-                        className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-800 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-                        title="Ver y Modificar Ubicación de la Víctima en Google Maps"
-                      >
-                        <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-                        <span>Ubicación</span>
-                      </button>
-
-                      {/* Botón Mapa Operativo y Recorrido de Patrulla */}
-                      {onOpenMapTab && (
-                        <button
-                          onClick={() => onOpenMapTab(m)}
-                          className="px-2.5 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60 border border-blue-200 dark:border-blue-800 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-                          title="Ver en el mapa operativo y trazar recorrido de patrulla"
-                        >
-                          <Navigation className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                          <span>Ruta</span>
-                        </button>
-                      )}
-
-                      {/* Generar Memo de Comisión Policial */}
-                      {onOpenPoliceMemo && (
-                        <button
-                          onClick={() => onOpenPoliceMemo(m)}
-                          className="p-1.5 rounded-lg bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800 transition-colors cursor-pointer"
-                          title="Generar memo policial de comisión para esta medida"
-                        >
-                          <FileText className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                        </button>
-                      )}
-
-                      {/* Botón WhatsApp */}
-                      <button
-                        onClick={() => setWhatsAppMeasure(m)}
-                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer shadow-sm"
-                        title="Enviar datos de la medida judicial y oficio por WhatsApp"
-                      >
-                        <MessageCircle className="w-3 h-3" />
-                        <span>WhatsApp</span>
-                      </button>
-
+                    <div className="flex items-center gap-1.5 flex-wrap relative">
                       <button
                         onClick={() => onViewPdf(m)}
-                        className="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold flex items-center gap-1 hover:bg-blue-500 transition-colors cursor-pointer"
+                        className="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold flex items-center gap-1 hover:bg-blue-500 transition-colors cursor-pointer shadow-xs"
                         title={
                           m.hasCustomPdf
                             ? 'Visualizar PDF oficial alojado en el servidor'
                             : 'Visualizar Oficio Judicial'
                         }
                       >
-                        <Eye className="w-3 h-3" />
+                        <Eye className="w-3.5 h-3.5" />
                         <span>{m.hasCustomPdf ? 'Ver PDF' : 'Ver Oficio'}</span>
                       </button>
 
-                      <button
-                        onClick={() => onDownloadPdf(m)}
-                        className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
-                        title={
-                          m.hasCustomPdf
-                            ? `Descargar archivo PDF oficial (${m.pdfFileName || m.nroOficio})`
-                            : 'Descargar Oficio Judicial en PDF'
-                        }
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                      </button>
-
-                      {userPermissions.canEdit && (
+                      {onUpdateMeasure && (
                         <button
-                          onClick={() => onOpenEdit(m)}
-                          className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 transition-colors cursor-pointer"
-                          title="Actualizar medida / Cargar PDF al servidor"
+                          onClick={() => setControlModalMeasure(m)}
+                          className="px-2.5 py-1.5 rounded-lg bg-teal-50 text-teal-700 hover:bg-teal-100 dark:bg-teal-950/60 dark:text-teal-300 border border-teal-200 dark:border-teal-800 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                          title="Registrar / ver controles de consigna"
                         >
-                          <Edit className="w-3.5 h-3.5" />
+                          <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+                          <span>Control{(m.controlLogs?.length || 0) > 0 ? ` (${m.controlLogs?.length})` : ''}</span>
                         </button>
                       )}
 
-                      {/* Eliminar Medida (Exclusivo Administradores) */}
-                      {isAdmin && onDeleteMeasure && (
+                      {canModifyMeasures && onUpdateMeasure && (
                         <button
-                          onClick={() => onDeleteMeasure(m)}
-                          className="p-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-800 transition-colors cursor-pointer"
-                          title={`Eliminar medida Oficio N° ${m.nroOficio} definitivamente (Acción exclusiva de Administrador)`}
+                          onClick={() => setRenewModalMeasure(m)}
+                          className="px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                          title="Prorrogar / renovar medida (+30 / +60 / +90 días)"
                         >
-                          <Trash2 className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                          <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
+                          <span>Prorrogar</span>
                         </button>
                       )}
+
+                      {/* Menú compacto de acciones secundarias */}
+                      <div className="relative" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => setOpenCardMenuId((prev) => (prev === m.id ? null : m.id))}
+                          className="px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                          title="Más acciones (Ubicación, Ruta, Memo, WhatsApp, Descargar, Editar)"
+                          aria-expanded={openCardMenuId === m.id}
+                        >
+                          <MoreHorizontal className="w-4 h-4" />
+                        </button>
+
+                        {openCardMenuId === m.id && (
+                          <div className="absolute right-0 bottom-full mb-1.5 w-52 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-1.5 z-30 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenCardMenuId(null);
+                                setLocationModalMeasure(m);
+                              }}
+                              className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 text-slate-700 dark:text-slate-200 cursor-pointer"
+                            >
+                              <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                              <span>Ubicación (Google Maps)</span>
+                            </button>
+
+                            {onOpenMapTab && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenCardMenuId(null);
+                                  onOpenMapTab(m);
+                                }}
+                                className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 text-slate-700 dark:text-slate-200 cursor-pointer"
+                              >
+                                <Navigation className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                                <span>Ver ruta en Mapa</span>
+                              </button>
+                            )}
+
+                            {onOpenPoliceMemo && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenCardMenuId(null);
+                                  onOpenPoliceMemo(m);
+                                }}
+                                className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 text-slate-700 dark:text-slate-200 cursor-pointer"
+                              >
+                                <FileText className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                                <span>Generar Memo Policial</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenCardMenuId(null);
+                                setWhatsAppMeasure(m);
+                              }}
+                              className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 text-emerald-700 dark:text-emerald-400 font-medium cursor-pointer"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                              <span>Compartir por WhatsApp</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenCardMenuId(null);
+                                onDownloadPdf(m);
+                              }}
+                              className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 text-slate-700 dark:text-slate-200 cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                              <span>Descargar PDF</span>
+                            </button>
+
+                            {canModifyMeasures && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenCardMenuId(null);
+                                  onOpenEdit(m);
+                                }}
+                                className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 text-slate-700 dark:text-slate-200 border-t border-slate-100 dark:border-slate-800 mt-1 pt-2 cursor-pointer"
+                              >
+                                <Edit className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                <span>Editar medida / PDF</span>
+                              </button>
+                            )}
+
+                            {isAdmin && onDeleteMeasure && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenCardMenuId(null);
+                                  onDeleteMeasure(m);
+                                }}
+                                className="w-full px-3 py-2 text-left hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2 text-rose-600 dark:text-rose-400 font-semibold cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>Eliminar medida</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1362,6 +1707,26 @@ export const JudicialMeasuresExplorer: React.FC<JudicialMeasuresExplorerProps> =
           onOpenPoliceMemo={onOpenPoliceMemo}
           onOpenMapTab={onOpenMapTab}
           onSaveLocation={onUpdateMeasureLocation}
+        />
+      )}
+
+      {/* Modal de Prórroga / Renovación rápida (Solo Editor / Administrador) */}
+      {canModifyMeasures && renewModalMeasure && onUpdateMeasure && (
+        <RenewMeasureModal
+          measure={renewModalMeasure}
+          currentUser={currentUser}
+          onClose={() => setRenewModalMeasure(null)}
+          onConfirmRenew={onUpdateMeasure}
+        />
+      )}
+
+      {/* Modal de Controles de Consigna / Recorrida */}
+      {controlModalMeasure && onUpdateMeasure && (
+        <ControlLogModal
+          measure={controlModalMeasure}
+          currentUser={currentUser}
+          onClose={() => setControlModalMeasure(null)}
+          onSaveControl={onUpdateMeasure}
         />
       )}
     </div>

@@ -6,3 +6,5 @@ coverage/
 *.log
 .env*
 !.env.example
+server/data/session.secret
+public/api/data/session.secret

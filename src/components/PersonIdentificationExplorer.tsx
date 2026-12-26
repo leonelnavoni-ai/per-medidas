@@ -38,6 +38,9 @@ interface PersonIdentificationExplorerProps {
   onOpenEdit: (person: IdentifiedPerson) => void;
   onDelete: (person: IdentifiedPerson) => void;
   onOpenWhatsApp: (person: IdentifiedPerson, relatedMeasures: JudicialMeasure[]) => void;
+  onViewPdf?: (measure: JudicialMeasure) => void;
+  onOpenMapTab?: (measure: JudicialMeasure) => void;
+  onOpenPoliceMemo?: (measure: JudicialMeasure) => void;
 }
 
 export const PersonIdentificationExplorer: React.FC<PersonIdentificationExplorerProps> = ({
@@ -49,6 +52,9 @@ export const PersonIdentificationExplorer: React.FC<PersonIdentificationExplorer
   onOpenEdit,
   onDelete,
   onOpenWhatsApp,
+  onViewPdf,
+  onOpenMapTab,
+  onOpenPoliceMemo,
 }) => {
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState('');
@@ -58,26 +64,52 @@ export const PersonIdentificationExplorer: React.FC<PersonIdentificationExplorer
   const [selectedPersonForDetail, setSelectedPersonForDetail] = useState<IdentifiedPerson | null>(null);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
 
-  // Helper to find matching judicial measures for any identified person
+  // Helper to find matching judicial measures for any identified person (name + DNI)
   const getMatchingMeasures = (person: IdentifiedPerson): JudicialMeasure[] => {
-    const cleanName = person.apellidoNombre.trim().toLowerCase();
-    const cleanDni = person.dni.trim();
-    if (!cleanName && cleanDni.length < 5) return [];
+    const cleanName = (person.apellidoNombre || '').trim().toLowerCase();
+    const cleanDniDigits = (person.dni || '').replace(/\D/g, '');
+    if (!cleanName && cleanDniDigits.length < 6) return [];
 
     return measures.filter((m) => {
-      const victimaMatch = cleanName && m.victima.toLowerCase().includes(cleanName);
-      const victimarioMatch = cleanName && m.victimario.toLowerCase().includes(cleanName);
-      return victimaMatch || victimarioMatch;
+      const victima = (m.victima || '').toLowerCase();
+      const victimario = (m.victimario || '').toLowerCase();
+      const obs = (m.observaciones || '').toLowerCase();
+      const victimaMatch = Boolean(cleanName) && victima.includes(cleanName);
+      const victimarioMatch = Boolean(cleanName) && victimario.includes(cleanName);
+      const dniMatch =
+        cleanDniDigits.length >= 6 &&
+        (victima.replace(/\D/g, '').includes(cleanDniDigits) ||
+          victimario.replace(/\D/g, '').includes(cleanDniDigits) ||
+          obs.replace(/\D/g, '').includes(cleanDniDigits));
+      return victimaMatch || victimarioMatch || dniMatch;
     });
+  };
+
+  // Helper to check if current user can edit a given identification record
+  const canEditRecord = (person: IdentifiedPerson): boolean => {
+    return Boolean(
+      userPermissions.canEdit ||
+        currentUser.role === 'superadmin' ||
+        currentUser.role === 'admin' ||
+        currentUser.role === 'editor' ||
+        (person.createdBy && person.createdBy === currentUser.name)
+    );
   };
 
   // KPIs
   const stats = useMemo(() => {
     const total = identifications.length;
     const now = new Date();
-    const todayStr = now.toISOString().slice(0, 10);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 
-    const todayCount = identifications.filter((p) => p.fechaHora.startsWith(todayStr)).length;
+    const todayCount = identifications.filter((p) => {
+      if (!p.fechaHora) return false;
+      if (p.fechaHora.startsWith(todayStr)) return true;
+      const d = new Date(p.fechaHora);
+      if (isNaN(d.getTime())) return false;
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` === todayStr;
+    }).length;
     const alertCount = identifications.filter(
       (p) =>
         p.estadoLegal === 'Con medida cautelar' ||
@@ -97,14 +129,14 @@ export const PersonIdentificationExplorer: React.FC<PersonIdentificationExplorer
       // Free text search
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
-        const matchesName = person.apellidoNombre.toLowerCase().includes(q);
-        const matchesDni = person.dni.toLowerCase().includes(q);
-        const matchesAlias = person.alias?.toLowerCase().includes(q) || false;
-        const matchesLugar = person.lugar.toLowerCase().includes(q);
-        const matchesMotivo = person.motivo.toLowerCase().includes(q);
-        const matchesVehiculo = person.vehiculo?.toLowerCase().includes(q) || false;
-        const matchesObs = person.observaciones?.toLowerCase().includes(q) || false;
-        const matchesInterviniente = person.interviniente.toLowerCase().includes(q);
+        const matchesName = (person.apellidoNombre || '').toLowerCase().includes(q);
+        const matchesDni = (person.dni || '').toLowerCase().includes(q);
+        const matchesAlias = (person.alias || '').toLowerCase().includes(q);
+        const matchesLugar = (person.lugar || '').toLowerCase().includes(q);
+        const matchesMotivo = (person.motivo || '').toLowerCase().includes(q);
+        const matchesVehiculo = (person.vehiculo || '').toLowerCase().includes(q);
+        const matchesObs = (person.observaciones || '').toLowerCase().includes(q);
+        const matchesInterviniente = (person.interviniente || '').toLowerCase().includes(q);
 
         if (
           !matchesName &&
@@ -125,19 +157,22 @@ export const PersonIdentificationExplorer: React.FC<PersonIdentificationExplorer
         return false;
       }
 
-      // Filter by date preset
+      // Filter by date preset (exclude invalid and future dates)
       if (filterDatePreset !== 'all') {
         const itemDate = new Date(person.fechaHora).getTime();
+        if (isNaN(itemDate)) return false;
         const now = Date.now();
+        const ageMs = now - itemDate;
         const oneDay = 24 * 60 * 60 * 1000;
 
-        if (filterDatePreset === 'today' && now - itemDate > oneDay) {
+        if (ageMs < -5 * 60 * 1000) return false;
+        if (filterDatePreset === 'today' && ageMs > oneDay) {
           return false;
         }
-        if (filterDatePreset === 'week' && now - itemDate > 7 * oneDay) {
+        if (filterDatePreset === 'week' && ageMs > 7 * oneDay) {
           return false;
         }
-        if (filterDatePreset === 'month' && now - itemDate > 30 * oneDay) {
+        if (filterDatePreset === 'month' && ageMs > 30 * oneDay) {
           return false;
         }
       }
@@ -558,7 +593,7 @@ export const PersonIdentificationExplorer: React.FC<PersonIdentificationExplorer
                         <Eye className="w-3.5 h-3.5" />
                       </button>
 
-                      {(userPermissions.canEdit || (userPermissions.canIdentifyPerson ?? true) || person.createdBy === currentUser.name || currentUser.role === 'superadmin' || currentUser.role === 'admin' || currentUser.role === 'editor') && (
+                      {canEditRecord(person) && (
                         <button
                           onClick={() => onOpenEdit(person)}
                           className="p-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 transition-colors cursor-pointer"
@@ -765,7 +800,7 @@ export const PersonIdentificationExplorer: React.FC<PersonIdentificationExplorer
                           </button>
 
                           {/* Editar */}
-                          {(userPermissions.canEdit || (userPermissions.canIdentifyPerson ?? true) || person.createdBy === currentUser.name) && (
+                          {canEditRecord(person) && (
                             <button
                               onClick={() => onOpenEdit(person)}
                               className="p-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 transition-colors cursor-pointer"
@@ -905,17 +940,59 @@ export const PersonIdentificationExplorer: React.FC<PersonIdentificationExplorer
                       {matches.map((m) => (
                         <div
                           key={m.id}
-                          className="p-2 rounded-lg bg-amber-900/50 border border-amber-700/50 text-xs"
+                          className="p-2.5 rounded-lg bg-amber-900/50 border border-amber-700/50 text-xs space-y-2"
                         >
-                          <p className="font-bold text-white">
-                            Oficio N° {m.nroOficio} — {m.tipoMedida} ({m.provenienteDe})
-                          </p>
-                          <p className="text-[11px] text-amber-200 mt-0.5">
-                            Víctima: <strong>{m.victima}</strong> | Denunciado: <strong>{m.victimario}</strong>
-                          </p>
-                          <p className="text-[10px] text-amber-300/80 font-mono mt-0.5">
-                            Vigencia: {m.fechaDesde} hasta {m.fechaHasta || 'Duración de la causa'} ({m.estadoVigencia || 'Vigente'})
-                          </p>
+                          <div>
+                            <p className="font-bold text-white">
+                              Oficio N° {m.nroOficio} — {m.tipoMedida} ({m.provenienteDe})
+                            </p>
+                            <p className="text-[11px] text-amber-200 mt-0.5">
+                              Víctima: <strong>{m.victima}</strong> | Denunciado: <strong>{m.victimario}</strong>
+                            </p>
+                            <p className="text-[10px] text-amber-300/80 font-mono mt-0.5">
+                              Vigencia: {m.fechaDesde} hasta {m.fechaHasta || 'Duración de la causa'} ({m.estadoVigencia || 'Vigente'})
+                            </p>
+                          </div>
+                          {(onViewPdf || onOpenMapTab || onOpenPoliceMemo) && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                              {onViewPdf && (
+                                <button
+                                  type="button"
+                                  onClick={() => onViewPdf(m)}
+                                  className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Eye className="w-3 h-3" />
+                                  <span>{m.hasCustomPdf ? 'Ver Oficio PDF' : 'Ver Oficio'}</span>
+                                </button>
+                              )}
+                              {onOpenMapTab && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedPersonForDetail(null);
+                                    onOpenMapTab(m);
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                >
+                                  <MapPin className="w-3 h-3" />
+                                  <span>Ver en Mapa</span>
+                                </button>
+                              )}
+                              {onOpenPoliceMemo && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedPersonForDetail(null);
+                                    onOpenPoliceMemo(m);
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                >
+                                  <FileText className="w-3 h-3" />
+                                  <span>Generar Memo Incumplimiento</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -1081,7 +1158,7 @@ export const PersonIdentificationExplorer: React.FC<PersonIdentificationExplorer
               </button>
 
               <div className="flex items-center gap-2">
-                {(userPermissions.canEdit || (userPermissions.canIdentifyPerson ?? true) || selectedPersonForDetail.createdBy === currentUser.name || currentUser.role === 'superadmin' || currentUser.role === 'admin' || currentUser.role === 'editor') && (
+                {canEditRecord(selectedPersonForDetail) && (
                   <button
                     type="button"
                     onClick={() => {

@@ -43,297 +43,272 @@ interface HeaderProps {
   isServerSyncing?: boolean;
   serverOnline?: boolean;
   onManualSync?: () => void;
+  pendingSyncCount?: number;
+  onQuickCreateMeasure?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   currentTab,
   setCurrentTab,
   currentUser,
-  allUsers = [],
-  onSwitchUser,
   userPermissions,
-  driveState,
-  onConnectDrive,
-  onDisconnectDrive,
-  onOpenUpload,
   onInstallPwa,
   isInstallable,
   isPwaInstalled,
-  fileCount,
   measuresCount,
   identificationsCount = 0,
-  isLogoApplied = false,
-  onOpenLogoPreview,
   logoVariant = 'adapted',
   onLogout,
   isServerSyncing = false,
-  serverOnline = true,
   onManualSync,
+  pendingSyncCount = 0,
+  onQuickCreateMeasure,
 }) => {
   const [showDriveMenu, setShowDriveMenu] = useState(false);
-
-  const getRoleBadge = (role: string) => {
-    switch (role) {
-      case 'superadmin':
-        return 'bg-purple-100 text-purple-800 border-purple-200 dark:bg-purple-900/40 dark:text-purple-300 dark:border-purple-800';
-      case 'admin':
-        return 'bg-blue-100 text-blue-800 border-blue-200 dark:bg-blue-900/40 dark:text-blue-300 dark:border-blue-800';
-      case 'editor':
-        return 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-900/40 dark:text-emerald-300 dark:border-emerald-800';
-      default:
-        return 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-900/40 dark:text-amber-300 dark:border-amber-800';
-    }
-  };
 
   const getRoleName = (role: string) => {
     switch (role) {
       case 'superadmin': return 'Super Admin';
-      case 'admin': return 'Administrador';
+      case 'admin': return 'Admin';
       case 'editor': return 'Editor';
       case 'viewer': return 'Lector';
       default: return role;
     }
   };
 
+  const navBtnClass = (tab: AppTabType) =>
+    `px-2.5 lg:px-3 py-1.5 rounded-lg text-xs lg:text-sm font-medium transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+      currentTab === tab
+        ? 'bg-blue-600 text-white shadow-sm'
+        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+    }`;
+
   return (
-    <header className="sticky top-0 z-40 bg-slate-900 border-b border-slate-800 text-white shadow-lg backdrop-blur-md bg-opacity-95 w-full">
-      <div className="max-w-7xl mx-auto px-2.5 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between min-h-[3.25rem] sm:min-h-[3.5rem] py-1.5 gap-2 sm:gap-3">
-          
-          {/* App Brand & Identity */}
-          <div 
-            className="flex items-center space-x-1.5 sm:space-x-2.5 cursor-pointer min-w-0 shrink" 
-            onClick={() => setCurrentTab('measures')}
-            title="Comisaría de Minoridad y Violencia Familiar - Policía de Entre Ríos"
-          >
-            <div className="w-7 h-7 sm:w-9 sm:h-9 shrink-0 flex items-center justify-center filter drop-shadow-md">
-              <PoliceLogo className="w-7 h-7 sm:w-9 sm:h-9" variant={logoVariant} />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1 sm:gap-2">
-                <span className="font-bold text-[11px] sm:text-sm tracking-tight text-white truncate max-w-[170px] sm:max-w-none">
-                  Comisaría Minoridad y V. Familiar
-                </span>
-                <span className="hidden xs:inline-block text-[9px] sm:text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30 whitespace-nowrap shrink-0">
-                  Policía ER
-                </span>
+    <>
+      <header className="sticky top-0 z-40 bg-slate-900/95 border-b border-slate-800 text-white shadow-lg backdrop-blur-md w-full">
+        <div className="max-w-7xl mx-auto px-3 sm:px-5 lg:px-6">
+          <div className="flex items-center justify-between min-h-[3.5rem] py-1.5 gap-2 lg:gap-4">
+            {/* App Brand & Identity */}
+            <div
+              className="flex items-center gap-2 cursor-pointer shrink-0"
+              onClick={() => setCurrentTab('measures')}
+              title="Comisaría de Minoridad y Violencia Familiar - Policía de Entre Ríos"
+            >
+              <div className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 flex items-center justify-center filter drop-shadow-md">
+                <PoliceLogo className="w-8 h-8 sm:w-9 sm:h-9" variant={logoVariant} />
+              </div>
+              <div className="leading-tight">
+                <div className="font-bold text-xs sm:text-sm tracking-tight text-white whitespace-nowrap">
+                  PER-Medidas
+                </div>
+                <div className="text-[10px] text-blue-300/90 font-medium whitespace-nowrap hidden sm:block">
+                  Minoridad y V. Familiar
+                </div>
               </div>
             </div>
-          </div>
 
-          {/* Navigation Controls */}
-          <div className="hidden md:flex items-center space-x-1">
-            {/* Medidas Judiciales (Default Tab) */}
-            <button
-              id="nav-tab-measures"
-              onClick={() => setCurrentTab('measures')}
-              className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-2 ${
-                currentTab === 'measures'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <Shield className="w-4 h-4" />
-              <span>Medidas Judiciales</span>
-              <span className="text-xs bg-black/25 px-1.5 py-0.2 rounded-full font-mono">
-                {measuresCount}
-              </span>
-            </button>
+            {/* Desktop Navigation Controls (single clean row, no truncation) */}
+            <nav className="hidden md:flex items-center gap-1 overflow-x-auto no-scrollbar">
+              <button
+                id="nav-tab-measures"
+                onClick={() => setCurrentTab('measures')}
+                className={navBtnClass('measures')}
+              >
+                <Shield className="w-4 h-4 shrink-0" />
+                <span>Medidas</span>
+                <span className="text-[11px] bg-black/25 px-1.5 py-0.2 rounded-full font-mono">
+                  {measuresCount}
+                </span>
+              </button>
 
-            {/* Mapa Operativo & Rutas GPS */}
-            <button
-              id="nav-tab-map"
-              onClick={() => setCurrentTab('map')}
-              className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-2 ${
-                currentTab === 'map'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <Compass className="w-4 h-4 text-amber-400" />
-              <span>Mapa Operativo</span>
-            </button>
+              <button
+                id="nav-tab-map"
+                onClick={() => setCurrentTab('map')}
+                className={navBtnClass('map')}
+              >
+                <Compass className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>Mapa</span>
+              </button>
 
-            {/* Memos Policiales (Comisiones PER) */}
-            <button
-              id="nav-tab-memos"
-              onClick={() => setCurrentTab('memos')}
-              className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-2 ${
-                currentTab === 'memos'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <FileText className="w-4 h-4 text-emerald-400" />
-              <span>Memos Policiales</span>
-            </button>
+              <button
+                id="nav-tab-memos"
+                onClick={() => setCurrentTab('memos')}
+                className={navBtnClass('memos')}
+              >
+                <FileText className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>Memos</span>
+              </button>
 
-            {/* Identificación de Personas */}
-            <button
-              id="nav-tab-identifications"
-              onClick={() => setCurrentTab('identifications')}
-              className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-2 ${
-                currentTab === 'identifications'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <UserCheck className="w-4 h-4" />
-              <span>Identificaciones</span>
-              {typeof identificationsCount === 'number' && (
-                <span className="text-xs bg-black/25 px-1.5 py-0.2 rounded-full font-mono">
+              <button
+                id="nav-tab-identifications"
+                onClick={() => setCurrentTab('identifications')}
+                className={navBtnClass('identifications')}
+              >
+                <UserCheck className="w-4 h-4 shrink-0" />
+                <span className="hidden lg:inline">Identificaciones</span>
+                <span className="lg:hidden">ID</span>
+                <span className="text-[11px] bg-black/25 px-1.5 py-0.2 rounded-full font-mono">
                   {identificationsCount}
                 </span>
+              </button>
+
+              {userPermissions.canManageUsers && (
+                <button
+                  id="nav-tab-admin"
+                  onClick={() => setCurrentTab('admin')}
+                  className={navBtnClass('admin')}
+                >
+                  <Users className="w-4 h-4 shrink-0" />
+                  <span>Admin</span>
+                </button>
               )}
-            </button>
+            </nav>
 
-            {/* Panel Admin */}
-            {userPermissions.canManageUsers && (
-              <button
-                id="nav-tab-admin"
-                onClick={() => setCurrentTab('admin')}
-                className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-2 ${
-                  currentTab === 'admin'
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                }`}
+            {/* Action Buttons & Status */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {/* Offline Sync Queue badge */}
+              {pendingSyncCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onManualSync}
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-400/60 text-amber-200 text-[11px] font-bold whitespace-nowrap cursor-pointer"
+                  title="Hay cambios locales pendientes de enviar al servidor. Tocá para reintentar."
+                >
+                  <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+                  <span>{pendingSyncCount} pend.</span>
+                </button>
+              )}
+
+              {/* PWA Download / Install App Button */}
+              {(isInstallable || !isPwaInstalled) && (
+                <button
+                  id="header-install-pwa-btn"
+                  onClick={onInstallPwa}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-xs font-semibold shadow-sm transition-all cursor-pointer whitespace-nowrap"
+                  title="Instalar la aplicación en tu computadora o móvil"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden 2xl:inline">Instalar App</span>
+                </button>
+              )}
+
+              {/* Server Sync trigger */}
+              {onManualSync && (
+                <button
+                  id="header-server-sync-btn"
+                  onClick={onManualSync}
+                  disabled={isServerSyncing}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700/90 border border-slate-700 text-slate-200 text-xs transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  title="Sincronizar datos con el servidor policial"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-blue-400 shrink-0 ${isServerSyncing ? 'animate-spin' : ''}`} />
+                  <span className="hidden 2xl:inline text-[11px] font-medium">
+                    {isServerSyncing ? 'Sincronizando...' : 'Sincronizar'}
+                  </span>
+                </button>
+              )}
+
+              {/* Current User Badge */}
+              <div
+                id="header-current-user-badge"
+                className="flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-xl bg-slate-800/90 border border-slate-700/80 text-xs shrink-0"
+                title={`Usuario activo: ${currentUser.name} (${currentUser.username ? `@${currentUser.username}` : currentUser.email})`}
               >
-                <Users className="w-4 h-4" />
-                <span>Panel Admin</span>
-              </button>
-            )}
-          </div>
-
-          {/* Action Buttons & Status */}
-          <div className="flex items-center gap-2 sm:gap-3">
-            {/* PWA Download / Install App Button */}
-            {(isInstallable || !isPwaInstalled) && (
-              <button
-                id="header-install-pwa-btn"
-                onClick={onInstallPwa}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-xs font-semibold shadow-md shadow-indigo-500/20 transition-all cursor-pointer"
-                title="Descargar e instalar la aplicación en tu computadora o móvil"
-              >
-                <Download className="w-3.5 h-3.5 animate-pulse" />
-                <span className="hidden sm:inline">Descargar App</span>
-                <span className="sm:hidden">Instalar</span>
-              </button>
-            )}
-
-            {/* Real-time Server Sync status indicator / trigger */}
-            {onManualSync && (
-              <button
-                id="header-server-sync-btn"
-                onClick={onManualSync}
-                disabled={isServerSyncing}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700/90 border border-slate-700 text-slate-200 text-xs transition-all cursor-pointer disabled:opacity-50 shadow-sm"
-                title="Sincronizar usuarios, medidas e identificaciones con el servidor policial"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 text-blue-400 ${isServerSyncing ? 'animate-spin' : ''}`} />
-                <span className="hidden md:inline text-[11px] font-medium">
-                  {isServerSyncing ? 'Sincronizando...' : 'Sincronizar'}
-                </span>
-              </button>
-            )}
-
-            {/* Usuario Actual Autenticado (Sin opción de abrir o cambiar a otros usuarios) */}
-            <div 
-              id="header-current-user-badge"
-              className="flex items-center gap-2 pl-2 pr-3 py-1 rounded-xl bg-slate-800/90 border border-slate-700/80 text-xs shadow-sm"
-              title={`Usuario activo: ${currentUser.name} (${currentUser.username ? `@${currentUser.username}` : currentUser.email})`}
-            >
-              <div className="w-7 h-7 rounded-lg bg-blue-700 flex items-center justify-center text-white font-bold text-xs shadow-inner shrink-0">
-                {currentUser.name.charAt(0)}
-              </div>
-              <div className="text-left hidden sm:block">
-                <div className="text-xs font-semibold text-slate-100 truncate max-w-[120px]">
-                  {currentUser.name}
+                <div className="w-7 h-7 rounded-lg bg-blue-700 flex items-center justify-center text-white font-bold text-xs shadow-inner shrink-0">
+                  {currentUser.name.charAt(0)}
                 </div>
-                <div className="text-[10px] text-slate-400 capitalize">
-                  {getRoleName(currentUser.role)}
+                <div className="text-left hidden sm:block leading-tight">
+                  <div className="text-[11px] font-semibold text-slate-100 whitespace-nowrap max-w-[165px] truncate">
+                    {currentUser.name}
+                  </div>
+                  <div className="text-[10px] text-slate-400 whitespace-nowrap">
+                    {getRoleName(currentUser.role)}
+                  </div>
                 </div>
               </div>
+
+              {/* Logout Button */}
+              {onLogout && (
+                <button
+                  id="btn-quick-logout"
+                  onClick={onLogout}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-950/60 hover:bg-rose-900/80 text-rose-200 hover:text-white border border-rose-700/60 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap"
+                  title="Cerrar sesión del sistema policial"
+                >
+                  <LogOut className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  <span className="hidden lg:inline">Salir</span>
+                </button>
+              )}
             </div>
-
-            {/* Quick Logout Button in Header Bar */}
-            {onLogout && (
-              <button
-                id="btn-quick-logout"
-                onClick={onLogout}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-950/60 hover:bg-rose-900/80 text-rose-200 hover:text-white border border-rose-700/60 hover:border-rose-600 text-xs font-semibold shadow-sm transition-all cursor-pointer"
-                title="Cerrar sesión del sistema policial"
-              >
-                <LogOut className="w-3.5 h-3.5 text-rose-400" />
-                <span className="hidden sm:inline">Cerrar Sesión</span>
-              </button>
-            )}
-
           </div>
-
         </div>
+      </header>
 
-        {/* Mobile Navigation Bar */}
-        <div className="flex md:hidden items-center justify-around py-2 border-t border-slate-800 text-xs overflow-x-auto gap-1">
+      {/* Fixed Bottom Mobile Navigation Bar (one-handed patrol operation) */}
+      <nav
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-slate-900/95 border-t border-slate-800 backdrop-blur-md px-1 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] flex items-center justify-around shadow-2xl"
+        aria-label="Navegación móvil"
+      >
+        <button
+          onClick={() => setCurrentTab('measures')}
+          className={`flex flex-col items-center justify-center gap-0.5 px-2.5 py-1 rounded-xl text-[10px] font-semibold min-w-[54px] cursor-pointer ${
+            currentTab === 'measures' ? 'text-blue-400 bg-blue-950/60' : 'text-slate-400'
+          }`}
+        >
+          <Shield className="w-4 h-4" />
+          <span>Medidas</span>
+        </button>
+        <button
+          onClick={() => setCurrentTab('map')}
+          className={`flex flex-col items-center justify-center gap-0.5 px-2.5 py-1 rounded-xl text-[10px] font-semibold min-w-[54px] cursor-pointer ${
+            currentTab === 'map' ? 'text-amber-400 bg-amber-950/50' : 'text-slate-400'
+          }`}
+        >
+          <Compass className="w-4 h-4" />
+          <span>Mapa</span>
+        </button>
+        {onQuickCreateMeasure &&
+          userPermissions.canUpload &&
+          (currentUser.role === 'editor' || currentUser.role === 'admin' || currentUser.role === 'superadmin') && (
           <button
-            onClick={() => setCurrentTab('measures')}
-            className={`px-2 py-1 rounded-md flex items-center gap-1 whitespace-nowrap text-[11px] ${
-              currentTab === 'measures' ? 'bg-blue-600 text-white' : 'text-slate-400'
+            onClick={onQuickCreateMeasure}
+            className="flex items-center justify-center w-11 h-11 -mt-5 rounded-full bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/40 border-2 border-slate-900 cursor-pointer text-xl font-bold leading-none"
+            title="Cargar nueva medida"
+          >
+            +
+          </button>
+        )}
+        <button
+          onClick={() => setCurrentTab('memos')}
+          className={`flex flex-col items-center justify-center gap-0.5 px-2.5 py-1 rounded-xl text-[10px] font-semibold min-w-[54px] cursor-pointer ${
+            currentTab === 'memos' ? 'text-emerald-400 bg-emerald-950/50' : 'text-slate-400'
+          }`}
+        >
+          <FileText className="w-4 h-4" />
+          <span>Memos</span>
+        </button>
+        <button
+          onClick={() => setCurrentTab('identifications')}
+          className={`flex flex-col items-center justify-center gap-0.5 px-2.5 py-1 rounded-xl text-[10px] font-semibold min-w-[54px] cursor-pointer ${
+            currentTab === 'identifications' ? 'text-blue-400 bg-blue-950/60' : 'text-slate-400'
+          }`}
+        >
+          <UserCheck className="w-4 h-4" />
+          <span>ID</span>
+        </button>
+        {userPermissions.canManageUsers && (
+          <button
+            onClick={() => setCurrentTab('admin')}
+            className={`flex flex-col items-center justify-center gap-0.5 px-2.5 py-1 rounded-xl text-[10px] font-semibold min-w-[54px] cursor-pointer ${
+              currentTab === 'admin' ? 'text-purple-400 bg-purple-950/50' : 'text-slate-400'
             }`}
           >
-            <Shield className="w-3.5 h-3.5" />
-            <span>Medidas</span>
+            <Users className="w-4 h-4" />
+            <span>Admin</span>
           </button>
-          <button
-            onClick={() => setCurrentTab('map')}
-            className={`px-2 py-1 rounded-md flex items-center gap-1 whitespace-nowrap text-[11px] ${
-              currentTab === 'map' ? 'bg-blue-600 text-white' : 'text-slate-400'
-            }`}
-          >
-            <Compass className="w-3.5 h-3.5 text-amber-400" />
-            <span>Mapa</span>
-          </button>
-          <button
-            onClick={() => setCurrentTab('memos')}
-            className={`px-2 py-1 rounded-md flex items-center gap-1 whitespace-nowrap text-[11px] ${
-              currentTab === 'memos' ? 'bg-blue-600 text-white' : 'text-slate-400'
-            }`}
-          >
-            <FileText className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Memos</span>
-          </button>
-          <button
-            onClick={() => setCurrentTab('identifications')}
-            className={`px-2 py-1 rounded-md flex items-center gap-1 whitespace-nowrap text-[11px] ${
-              currentTab === 'identifications' ? 'bg-blue-600 text-white' : 'text-slate-400'
-            }`}
-          >
-            <UserCheck className="w-3.5 h-3.5" />
-            <span>Identificar</span>
-          </button>
-          {userPermissions.canManageUsers && (
-            <button
-              onClick={() => setCurrentTab('admin')}
-              className={`px-2.5 py-1 rounded-md flex items-center gap-1.5 whitespace-nowrap ${
-                currentTab === 'admin' ? 'bg-blue-600 text-white' : 'text-slate-400'
-              }`}
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span>Admin</span>
-            </button>
-          )}
-          {onLogout && (
-            <button
-              id="mobile-btn-logout"
-              onClick={onLogout}
-              className="px-2.5 py-1 rounded-md text-rose-300 hover:bg-rose-950/60 flex items-center gap-1 font-semibold border border-rose-800/40"
-            >
-              <LogOut className="w-3.5 h-3.5 text-rose-400" />
-              <span>Salir</span>
-            </button>
-          )}
-        </div>
-
-      </div>
-    </header>
+        )}
+      </nav>
+    </>
   );
 };
+

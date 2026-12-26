@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/db.php';
 
+$authCtx = requireAdminPhp($pdo);
 $method = $_SERVER['REQUEST_METHOD'];
 $action = isset($_GET['action']) ? strtolower(trim($_GET['action'])) : '';
 $id = isset($_GET['id']) ? strtolower(trim($_GET['id'])) : '';
@@ -11,12 +12,13 @@ if (!$action && $id) {
 
 try {
     // 1. EXPORTAR COPIA DE SEGURIDAD (GET)
-    if ($method === 'GET' || $action === 'export') {
+    if ($method === 'GET' && ($action === '' || $action === 'export')) {
         $users = readJsonData('users.json', []);
         $measures = readJsonData('measures.json', []);
         $identifications = readJsonData('identifications.json', []);
         $documents = readJsonData('documents.json', []);
         $auditLogs = readJsonData('audit.json', []);
+        $memos = readJsonData('memos.json', []);
 
         // Si hay base MySQL conectada, consultar los registros más recientes
         if ($pdo !== null) {
@@ -27,8 +29,12 @@ try {
                     $measures = array_map(function($m) {
                         if (!empty($m['datos_extra'])) {
                             $extra = json_decode($m['datos_extra'], true);
-                            if (is_array($extra)) return array_merge($extra, $m);
+                            if (is_array($extra)) {
+                                unset($m['datos_extra']);
+                                return array_merge($m, $extra);
+                            }
                         }
+                        unset($m['datos_extra']);
                         return $m;
                     }, $dbMeasures);
                 }
@@ -38,7 +44,17 @@ try {
                 $stmt = $pdo->query("SELECT * FROM personas_identificadas ORDER BY created_at DESC");
                 $dbPersons = $stmt->fetchAll();
                 if (!empty($dbPersons)) {
-                    $identifications = $dbPersons;
+                    $identifications = array_map(function($p) {
+                        if (!empty($p['datos_extra'])) {
+                            $extra = json_decode($p['datos_extra'], true);
+                            if (is_array($extra)) {
+                                unset($p['datos_extra']);
+                                return array_merge($p, $extra);
+                            }
+                        }
+                        unset($p['datos_extra']);
+                        return $p;
+                    }, $dbPersons);
                 }
             } catch (Exception $e) {}
         }
@@ -53,6 +69,7 @@ try {
                 'measures' => $measures,
                 'identifications' => $identifications,
                 'documents' => $documents,
+                'memos' => $memos,
                 'auditLogs' => $auditLogs,
             ],
             'summary' => [
@@ -60,6 +77,7 @@ try {
                 'totalMeasures' => count($measures),
                 'totalIdentifications' => count($identifications),
                 'totalDocuments' => count($documents),
+                'totalMemos' => count($memos),
                 'totalAuditLogs' => count($auditLogs),
             ],
         ];
@@ -86,6 +104,7 @@ try {
             'measures' => 0,
             'identifications' => 0,
             'documents' => 0,
+            'memos' => 0,
             'auditLogs' => 0,
         ];
 
@@ -111,13 +130,13 @@ try {
         }
 
         // 2. Restaurar Medidas Judiciales
-        if (!empty($payload['measures']) && is_array($payload['measures'])) {
+        if (isset($payload['measures']) && is_array($payload['measures'])) {
             writeJsonData('measures.json', $payload['measures']);
             $restored['measures'] = count($payload['measures']);
         }
 
         // 3. Restaurar Identificaciones
-        if (!empty($payload['identifications']) && is_array($payload['identifications'])) {
+        if (isset($payload['identifications']) && is_array($payload['identifications'])) {
             writeJsonData('identifications.json', $payload['identifications']);
             $restored['identifications'] = count($payload['identifications']);
         }
@@ -128,21 +147,30 @@ try {
             $restored['documents'] = count($payload['documents']);
         }
 
-        // 5. Registrar en Auditoría
-        $existingAudit = readJsonData('audit.json', []);
+        // 5. Restaurar Memorándums
+        if (isset($payload['memos']) && is_array($payload['memos'])) {
+            writeJsonData('memos.json', $payload['memos']);
+            $restored['memos'] = count($payload['memos']);
+        }
+
+        // 6. Registrar en Auditoría
+        $existingAudit = isset($payload['auditLogs']) && is_array($payload['auditLogs'])
+            ? $payload['auditLogs']
+            : readJsonData('audit.json', []);
         $newLog = [
-            'id' => 'restore-' . time(),
+            'id' => 'restore-' . bin2hex(random_bytes(5)),
             'userId' => 'admin-system',
             'userName' => 'Sistema Policial',
             'userRole' => 'superadmin',
             'timestamp' => gmdate('Y-m-d\TH:i:s\Z'),
-            'action' => 'UPDATE_PERMISSIONS',
-            'details' => "Restauración de base de datos desde copia de seguridad ({$restored['measures']} medidas, {$restored['identifications']} personas, {$restored['users']} usuarios)",
+            'action' => 'RESTORE_BACKUP',
+            'details' => "Restauración de base de datos desde copia de seguridad ({$restored['measures']} medidas, {$restored['identifications']} personas, {$restored['memos']} memos, {$restored['users']} usuarios)",
             'status' => 'SUCCESS',
         ];
         array_unshift($existingAudit, $newLog);
-        writeJsonData('audit.json', array_slice($existingAudit, 0, 2000));
-        $restored['auditLogs'] = count($existingAudit);
+        $trimmedAudit = array_slice($existingAudit, 0, 2000);
+        writeJsonData('audit.json', $trimmedAudit);
+        $restored['auditLogs'] = count($trimmedAudit);
 
         echo json_encode([
             'success' => true,

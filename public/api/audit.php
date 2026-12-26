@@ -1,10 +1,12 @@
 <?php
 require_once __DIR__ . '/db.php';
 
+$authCtx = requireAuthPhp($pdo);
 $method = $_SERVER['REQUEST_METHOD'];
 
 try {
     if ($method === 'GET') {
+        requireAdminPhp($pdo);
         $logs = [];
         if ($pdo !== null) {
             try {
@@ -25,21 +27,30 @@ try {
         $raw = file_get_contents('php://input');
         $data = json_decode($raw, true);
 
-        if (!$data) {
+        if (!is_array($data)) {
             http_response_code(400);
             echo json_encode(['error' => 'Formato JSON inválido']);
             exit();
         }
 
-        $items = isset($data['id']) ? [$data] : (is_array($data) ? $data : []);
+        $isList = isPhpListArray($data);
+        $items = $isList ? $data : [$data];
 
         // Guardar en JSON (manteniendo los 2000 más recientes)
-        $currentLogs = readJsonData('audit.json', []);
-        foreach ($items as $item) {
-            array_unshift($currentLogs, $item);
-        }
-        if (count($currentLogs) > 2000) {
-            $currentLogs = array_slice($currentLogs, 0, 2000);
+        if ($isList) {
+            $currentLogs = array_slice($items, 0, 2000);
+        } else {
+            $currentLogs = readJsonData('audit.json', []);
+            $newId = $data['id'] ?? null;
+            if ($newId) {
+                $currentLogs = array_values(array_filter($currentLogs, function ($existing) use ($newId) {
+                    return ($existing['id'] ?? '') !== $newId;
+                }));
+            }
+            array_unshift($currentLogs, $data);
+            if (count($currentLogs) > 2000) {
+                $currentLogs = array_slice($currentLogs, 0, 2000);
+            }
         }
         writeJsonData('audit.json', $currentLogs);
 
@@ -59,8 +70,9 @@ try {
                 ");
 
                 foreach ($items as $item) {
+                    $ts = parseSqlDateSafe($item['timestamp'] ?? '', true) ?? date('Y-m-d H:i:s');
                     $stmt->execute([
-                        ':id' => $item['id'] ?? ('log-' . time() . '-' . rand(100, 999)),
+                        ':id' => $item['id'] ?? ('log-' . bin2hex(random_bytes(6))),
                         ':user_id' => $item['userId'] ?? '',
                         ':user_name' => $item['userName'] ?? 'Sistema',
                         ':user_role' => $item['userRole'] ?? 'viewer',
@@ -68,13 +80,13 @@ try {
                         ':target_file_name' => $item['targetFileName'] ?? null,
                         ':details' => $item['details'] ?? '',
                         ':status' => $item['status'] ?? 'SUCCESS',
-                        ':timestamp' => !empty($item['timestamp']) ? date('Y-m-d H:i:s', strtotime($item['timestamp'])) : date('Y-m-d H:i:s')
+                        ':timestamp' => $ts
                     ]);
                 }
             } catch (Exception $e) {}
         }
 
-        echo json_encode(['success' => true, 'count' => count($items)]);
+        echo json_encode($isList ? $currentLogs : ['success' => true, 'count' => count($items)]);
         exit();
     }
 

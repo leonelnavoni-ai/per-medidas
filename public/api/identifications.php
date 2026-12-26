@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/db.php';
 
+$authCtx = requireAuthPhp($pdo);
 $method = $_SERVER['REQUEST_METHOD'];
 
 function getRequestedPersonId() {
@@ -10,15 +11,15 @@ function getRequestedPersonId() {
     $raw = file_get_contents('php://input');
     if ($raw) {
         $data = json_decode($raw, true);
-        if (!empty($data['id'])) {
+        if (is_array($data) && !empty($data['id'])) {
             return trim($data['id']);
         }
     }
-    $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+    $path = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH) ?: '';
     $parts = explode('/', trim($path, '/'));
     $last = end($parts);
-    if ($last && $last !== 'identifications.php' && $last !== 'identifications') {
-        return $last;
+    if ($last && $last !== 'identifications.php' && $last !== 'identifications' && $last !== 'save') {
+        return rawurldecode($last);
     }
     return null;
 }
@@ -35,9 +36,11 @@ try {
                     if (!empty($p['datosExtra'])) {
                         $decoded = json_decode($p['datosExtra'], true);
                         if (is_array($decoded)) {
-                            return array_merge($decoded, $p);
+                            unset($p['datosExtra']);
+                            return array_merge($p, $decoded);
                         }
                     }
+                    unset($p['datosExtra']);
                     return $p;
                 }, $rows);
             } catch (Exception $e) {
@@ -56,7 +59,7 @@ try {
         $raw = file_get_contents('php://input');
         $data = json_decode($raw, true);
 
-        if (!$data) {
+        if (!is_array($data)) {
             http_response_code(400);
             echo json_encode(['error' => 'Formato JSON inválido']);
             exit();
@@ -67,7 +70,7 @@ try {
             $delId = trim($data['id']);
             $current = readJsonData('identifications.json', []);
             $filtered = array_values(array_filter($current, function($p) use ($delId) {
-                return $p['id'] !== $delId;
+                return ($p['id'] ?? '') !== $delId;
             }));
             writeJsonData('identifications.json', $filtered);
 
@@ -82,13 +85,14 @@ try {
             exit();
         }
 
-        // B. Lista completa de personas (Array de objetos)
-        if (isset($data[0]) && is_array($data[0])) {
+        // B. Lista completa de personas (Array de objetos, incluyendo [])
+        if (isPhpListArray($data)) {
             $personsList = $data;
             writeJsonData('identifications.json', $personsList);
 
             if ($pdo !== null) {
                 try {
+                    $validIds = [];
                     $stmt = $pdo->prepare("
                         INSERT INTO personas_identificadas (id, dni, nombre, apellido, alias, domicilio, fecha_control, oficial_interviniente, observaciones, tiene_pedido_captura, datos_extra, created_at)
                         VALUES (:id, :dni, :nombre, :apellido, :alias, :domicilio, :fecha_control, :oficial_interviniente, :observaciones, :tiene_pedido_captura, :datos_extra, NOW())
@@ -106,7 +110,9 @@ try {
                     ");
 
                     foreach ($personsList as $p) {
-                        $pId = $p['id'] ?? ('id-' . time() . '-' . rand(100, 999));
+                        $pId = $p['id'] ?? ('id-' . bin2hex(random_bytes(6)));
+                        $validIds[] = $pId;
+                        $parsedDate = parseSqlDateSafe($p['fechaControl'] ?? $p['fechaHora'] ?? '', true) ?? date('Y-m-d H:i:s');
                         $stmt->execute([
                             ':id' => $pId,
                             ':dni' => $p['dni'] ?? '',
@@ -114,12 +120,20 @@ try {
                             ':apellido' => $p['apellido'] ?? '',
                             ':alias' => $p['alias'] ?? null,
                             ':domicilio' => $p['domicilio'] ?? null,
-                            ':fecha_control' => !empty($p['fechaControl']) ? date('Y-m-d H:i:s', strtotime($p['fechaControl'])) : date('Y-m-d H:i:s'),
+                            ':fecha_control' => $parsedDate,
                             ':oficial_interviniente' => $p['oficialInterviniente'] ?? $p['createdBy'] ?? null,
                             ':observaciones' => $p['observaciones'] ?? $p['motivo'] ?? null,
                             ':tiene_pedido_captura' => !empty($p['tienePedidoCaptura']) ? 1 : 0,
                             ':datos_extra' => json_encode($p)
                         ]);
+                    }
+
+                    if (!empty($validIds)) {
+                        $placeholders = implode(',', array_fill(0, count($validIds), '?'));
+                        $delStmt = $pdo->prepare("DELETE FROM personas_identificadas WHERE id NOT IN ($placeholders)");
+                        $delStmt->execute($validIds);
+                    } else {
+                        $pdo->exec("DELETE FROM personas_identificadas");
                     }
                 } catch (Exception $e) {}
             }

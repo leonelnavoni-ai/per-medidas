@@ -32,7 +32,7 @@ const normalizeText = (str: string) =>
 
 const STORAGE_KEY_REMEMBER = 'police_app_remember_user_data';
 const STORAGE_KEY_IDENTIFIER = 'police_app_saved_identifier';
-const STORAGE_KEY_PASSWORD = 'police_app_saved_password';
+const LEGACY_STORAGE_KEY_PASSWORD = 'police_app_saved_password';
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   users,
@@ -51,6 +51,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   const [identifier, setIdentifier] = useState<string>(() => {
     try {
+      // Remove any legacy plaintext password stored by older versions
+      localStorage.removeItem(LEGACY_STORAGE_KEY_PASSWORD);
       const isRemembered = localStorage.getItem(STORAGE_KEY_REMEMBER) === 'true';
       if (isRemembered) {
         return localStorage.getItem(STORAGE_KEY_IDENTIFIER) || '';
@@ -59,15 +61,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     return '';
   });
 
-  const [password, setPassword] = useState<string>(() => {
-    try {
-      const isRemembered = localStorage.getItem(STORAGE_KEY_REMEMBER) === 'true';
-      if (isRemembered) {
-        return localStorage.getItem(STORAGE_KEY_PASSWORD) || '';
-      }
-    } catch {}
-    return '';
-  });
+  const [password, setPassword] = useState<string>('');
 
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -79,30 +73,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       try {
         localStorage.removeItem(STORAGE_KEY_REMEMBER);
         localStorage.removeItem(STORAGE_KEY_IDENTIFIER);
-        localStorage.removeItem(STORAGE_KEY_PASSWORD);
+        localStorage.removeItem(LEGACY_STORAGE_KEY_PASSWORD);
       } catch (e) {
         console.warn('Error al limpiar datos guardados:', e);
       }
     }
   };
 
-  const saveOrClearCredentials = (savedIdentifier: string, savedPassword: string) => {
-    if (rememberSession) {
-      try {
+  const saveOrClearIdentifier = (savedIdentifier: string) => {
+    try {
+      localStorage.removeItem(LEGACY_STORAGE_KEY_PASSWORD);
+      if (rememberSession) {
         localStorage.setItem(STORAGE_KEY_REMEMBER, 'true');
         localStorage.setItem(STORAGE_KEY_IDENTIFIER, savedIdentifier);
-        localStorage.setItem(STORAGE_KEY_PASSWORD, savedPassword);
-      } catch (e) {
-        console.warn('Error al guardar credenciales en almacenamiento local:', e);
-      }
-    } else {
-      try {
+      } else {
         localStorage.removeItem(STORAGE_KEY_REMEMBER);
         localStorage.removeItem(STORAGE_KEY_IDENTIFIER);
-        localStorage.removeItem(STORAGE_KEY_PASSWORD);
-      } catch (e) {
-        console.warn('Error al limpiar credenciales:', e);
       }
+    } catch (e) {
+      console.warn('Error al actualizar identificador guardado:', e);
     }
   };
 
@@ -122,25 +111,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
     const rawTerm = identifier.trim();
     const term = normalizeText(rawTerm);
-    const pass = password.trim();
+    const pass = password;
 
     if (!term) {
       setErrorMessage('Por favor ingrese su usuario, legajo policial o correo.');
       return;
     }
 
-    if (!pass) {
+    if (!pass.trim()) {
       setErrorMessage('Por favor ingrese su contraseña.');
       return;
     }
 
     setIsLoading(true);
 
-    // 1. Direct Server-side SQL Authentication
+    // 1. Direct Server-side Authentication
     try {
       const loginResult = await ApiService.login(rawTerm, pass);
       if (loginResult && loginResult.user) {
-        saveOrClearCredentials(rawTerm, pass);
+        saveOrClearIdentifier(rawTerm);
         setIsLoading(false);
         onLogin(loginResult.user, rememberSession);
         return;
@@ -148,128 +137,58 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     } catch (serverErr: any) {
       const errMsg = serverErr?.message || '';
       console.warn('Login server response:', errMsg);
-      // If server explicitly verified the user but password was wrong or user inactive
-      if (errMsg.includes('Contraseña incorrecta') || errMsg.includes('inactivo')) {
+      // Do NOT bypass server auth rejections (wrong password, inactive, not found, or missing credentials)
+      const isConnectivityError =
+        !errMsg ||
+        errMsg.includes('Failed to fetch') ||
+        errMsg.includes('NetworkError') ||
+        errMsg.includes('hosting estático');
+      if (!isConnectivityError) {
         setIsLoading(false);
         setErrorMessage(errMsg);
         return;
       }
-      // If server says "no encontrado" or had a connection issue, continue to check client cache
     }
 
-    // 2. Client-side emergency fallback
+    // 2. Offline-only fallback when server is unreachable (exact match + exact password + active status)
     const cleanDigits = term.replace(/\D/g, '');
-
-    // Check if trying to log in as administrator / superadmin (Leonel Navoni / 30557)
-    const isAdminTerm =
-      term === 'admin' ||
-      term === 'administrador' ||
-      term === 'leonel.navoni@gmail.com' ||
-      term === 'leonel.navoni' ||
-      term === 'lp-10492' ||
-      cleanDigits === '10492' ||
-      term === '30557' ||
-      term === 'lp-30557' ||
-      cleanDigits === '30557' ||
-      term.includes('navoni');
-
-    // 1. Match by normalized username, badge, email, or badge digits
     let matched = allKnownUsers.find((u) => {
       const uName = normalizeText(u.username);
       const uEmail = normalizeText(u.email);
       const uBadge = normalizeText(u.badgeNumber);
       const uBadgeDigits = (u.badgeNumber || '').replace(/\D/g, '');
-
-      if (uName === term || uEmail === term || uBadge === term) {
-        return true;
-      }
-      if (cleanDigits && uBadgeDigits && uBadgeDigits === cleanDigits) {
-        return true;
-      }
+      if (uName === term || uEmail === term || uBadge === term) return true;
+      if (cleanDigits && uBadgeDigits && uBadgeDigits === cleanDigits) return true;
       return false;
     });
 
-    // 2. Exact match by normalized full name
     if (!matched) {
-      matched = allKnownUsers.find((u) => {
-        const uFullName = normalizeText(u.name);
-        return uFullName === term;
-      });
-    }
-
-    // 3. Substring match if term is at least 3 characters
-    if (!matched && term.length >= 3) {
-      matched = allKnownUsers.find((u) => {
-        const uFullName = normalizeText(u.name);
-        const uEmail = normalizeText(u.email);
-        const uName = normalizeText(u.username);
-        return uFullName.includes(term) || uEmail.includes(term) || uName.includes(term);
-      });
-    }
-
-    // 4. Robust fallback for Super Admin (Leonel Navoni / 30557)
-    if (!matched && isAdminTerm) {
-      matched =
-        allKnownUsers.find(
-          (u) =>
-            u.id === 'usr-1788786602829' ||
-            (u.badgeNumber && u.badgeNumber.includes('30557')) ||
-            u.role === 'superadmin' ||
-            u.id === 'usr-1'
-        ) || INITIAL_USERS[0];
+      matched = allKnownUsers.find((u) => normalizeText(u.name) === term);
     }
 
     if (!matched) {
       setIsLoading(false);
-      setErrorMessage('Usuario o legajo no encontrado. Verifique los datos ingresados.');
+      setErrorMessage('Sin conexión al servidor y usuario no encontrado en caché local.');
       return;
     }
 
-    const isSuperAdminUser =
-      matched.id === 'usr-1' ||
-      matched.id === 'usr-1788786602829' ||
-      matched.role === 'superadmin' ||
-      matched.username === 'admin' ||
-      matched.username === '30557' ||
-      (matched.badgeNumber && (matched.badgeNumber.includes('30557') || matched.badgeNumber.includes('10492'))) ||
-      (matched.email && matched.email.toLowerCase().includes('navoni')) ||
-      (matched.name && matched.name.toLowerCase().includes('navoni'));
+    if (matched.status === 'inactive') {
+      setIsLoading(false);
+      setErrorMessage('Esta cuenta policial se encuentra inactiva. Contacte al administrador.');
+      return;
+    }
 
-    // Verify password (case-insensitive fallback to tolerate mobile keyboard auto-capitalization)
-    const passLower = pass.toLowerCase();
-    const userPassLower = (matched.password || '').trim().toLowerCase();
-    const rawUserPass = (matched.password || '').trim();
-
-    const isPasswordValid =
-      pass === rawUserPass ||
-      passLower === userPassLower ||
-      (!rawUserPass && (passLower === 'admin123' || passLower === 'policia123')) ||
-      (isSuperAdminUser && (
-        passLower === 'almorial1' ||
-        passLower === 'almorial' ||
-        passLower === 'navoni30557' ||
-        pass === 'NAVONI30557' ||
-        passLower === 'admin123'
-      )) ||
-      (!userPassLower && (passLower === 'admin123' || passLower === 'almorial1'));
-
-    if (!isPasswordValid) {
+    const storedPass = String(matched.password || '');
+    if (!storedPass || pass !== storedPass) {
       setIsLoading(false);
       setErrorMessage('Contraseña incorrecta. Verifique mayúsculas y minúsculas.');
       return;
     }
 
-    // Ensure user profile has correct active status and role
-    const authenticatedUser: UserProfile = {
-      ...matched,
-      role: isSuperAdminUser ? 'superadmin' : matched.role,
-      status: 'active',
-      username: matched.username || (matched.badgeNumber ? matched.badgeNumber.toLowerCase() : 'policia'),
-    };
-
-    saveOrClearCredentials(rawTerm, pass);
+    const { password: _omitted, ...safeUser } = matched;
+    saveOrClearIdentifier(rawTerm);
     setIsLoading(false);
-    onLogin(authenticatedUser, rememberSession);
+    onLogin(safeUser as UserProfile, rememberSession);
   };
 
   return (

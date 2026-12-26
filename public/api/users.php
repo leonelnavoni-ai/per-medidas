@@ -11,16 +11,16 @@ function getRequestedUserId() {
     $raw = file_get_contents('php://input');
     if ($raw) {
         $data = json_decode($raw, true);
-        if (!empty($data['id'])) {
+        if (is_array($data) && !empty($data['id'])) {
             return trim($data['id']);
         }
     }
-    // Inspeccionar URI por si viene en formato /api/users/usr-123
-    $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+    // Inspeccionar URI por si viene en formato /api/users/<id>
+    $path = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH) ?: '';
     $parts = explode('/', trim($path, '/'));
     $last = end($parts);
-    if ($last && $last !== 'users.php' && $last !== 'users' && strpos($last, 'usr-') === 0) {
-        return $last;
+    if ($last && $last !== 'users.php' && $last !== 'users' && $last !== 'save') {
+        return rawurldecode($last);
     }
     return null;
 }
@@ -28,10 +28,11 @@ function getRequestedUserId() {
 try {
     // 1. OBTENER LISTA DE USUARIOS (GET)
     if ($method === 'GET') {
+        requireAuthPhp($pdo);
         $users = [];
         if ($pdo !== null) {
             try {
-                $stmt = $pdo->query("SELECT id, username, password, name, email, role, badge_number as badgeNumber, department, status, created_at as createdAt, last_login as lastLogin FROM usuarios ORDER BY name ASC");
+                $stmt = $pdo->query("SELECT id, username, name, email, role, badge_number as badgeNumber, department, status, created_at as createdAt, last_login as lastLogin FROM usuarios ORDER BY name ASC");
                 $users = $stmt->fetchAll();
             } catch (Exception $e) {
                 // Fallback a JSON si la tabla no existe aún
@@ -47,7 +48,7 @@ try {
                 [
                     'id' => 'usr-1788786602829',
                     'username' => '30557',
-                    'password' => 'NAVONI30557',
+                    'password' => password_hash('NAVONI30557', PASSWORD_BCRYPT),
                     'name' => 'Sargento Navoni Leonel',
                     'email' => 'leonel.navoni@gmail.com',
                     'role' => 'superadmin',
@@ -60,7 +61,7 @@ try {
                 [
                     'id' => 'usr-1',
                     'username' => 'admin',
-                    'password' => 'almorial1',
+                    'password' => password_hash('almorial1', PASSWORD_BCRYPT),
                     'name' => 'Leonel Navoni',
                     'email' => 'leonel.navoni@gmail.com',
                     'role' => 'superadmin',
@@ -74,35 +75,36 @@ try {
             writeJsonData('users.json', $users);
         }
 
-        echo json_encode($users);
+        echo json_encode(array_map('sanitizeUserPhp', $users));
         exit();
     }
 
     // 2. CREAR / ACTUALIZAR / ELIMINAR VÍA POST
     if ($method === 'POST') {
+        requireAdminPhp($pdo);
         $raw = file_get_contents('php://input');
         $data = json_decode($raw, true);
 
-        if (!$data) {
+        if (!is_array($data)) {
             http_response_code(400);
             echo json_encode(['error' => 'Datos JSON inválidos']);
             exit();
         }
 
-        // A. Acción explícita de eliminación vía POST: { "action": "delete", "id": "usr-..." }
+        // A. Acción explícita de eliminación vía POST: { "action": "delete", "id": "..." }
         if (isset($data['action']) && $data['action'] === 'delete' && !empty($data['id'])) {
             $deleteId = trim($data['id']);
-            // Borrar de JSON
+            // Borrar de JSON (protegiendo superadmin)
             $currentUsers = readJsonData('users.json', []);
             $filtered = array_values(array_filter($currentUsers, function($u) use ($deleteId) {
-                return $u['id'] !== $deleteId;
+                return ($u['id'] ?? '') !== $deleteId || ($u['role'] ?? '') === 'superadmin';
             }));
             writeJsonData('users.json', $filtered);
 
-            // Borrar de SQL si está conectado
+            // Borrar de SQL si está conectado (protegiendo superadmin)
             if ($pdo !== null) {
                 try {
-                    $stmt = $pdo->prepare("DELETE FROM usuarios WHERE id = :id");
+                    $stmt = $pdo->prepare("DELETE FROM usuarios WHERE id = :id AND role != 'superadmin'");
                     $stmt->execute([':id' => $deleteId]);
                 } catch (Exception $e) {}
             }
@@ -112,7 +114,7 @@ try {
         }
 
         // B. Sincronización completa de lista de usuarios (Array de usuarios)
-        if (isset($data[0]) && is_array($data[0])) {
+        if (isPhpListArray($data)) {
             $usersList = $data;
 
             // Asegurar que el Superadministrador nunca sea eliminado
@@ -138,6 +140,25 @@ try {
                     'lastLogin' => date('c')
                 ]);
             }
+
+            // Preservar contraseñas existentes cuando llegan vacías y hashear las nuevas con bcrypt
+            $existingUsers = readJsonData('users.json', []);
+            $existingById = [];
+            foreach ($existingUsers as $eu) {
+                if (!empty($eu['id'])) {
+                    $existingById[$eu['id']] = $eu;
+                }
+            }
+            foreach ($usersList as &$uRef) {
+                $prevPass = $existingById[$uRef['id'] ?? '']['password'] ?? '';
+                $rawPass = isset($uRef['password']) ? (string)$uRef['password'] : '';
+                if ($rawPass === '') {
+                    $uRef['password'] = $prevPass;
+                } elseif (!isHashedPasswordPhp($rawPass)) {
+                    $uRef['password'] = password_hash($rawPass, PASSWORD_BCRYPT);
+                }
+            }
+            unset($uRef);
 
             // Guardar en JSON (reemplazo completo)
             writeJsonData('users.json', $usersList);
@@ -166,10 +187,10 @@ try {
                         $stmt->execute([
                             ':id' => $uId,
                             ':username' => $u['username'] ?? $u['badgeNumber'] ?? ('user' . rand(1000, 9999)),
-                            ':password' => $u['password'] ?? 'admin123',
+                            ':password' => $u['password'] ?? '',
                             ':name' => $u['name'] ?? 'Efectivo Policial',
                             ':email' => $u['email'] ?? null,
-                            ':role' => $u['role'] ?? 'officer',
+                            ':role' => $u['role'] ?? 'viewer',
                             ':badge_number' => $u['badgeNumber'] ?? '00000',
                             ':department' => $u['department'] ?? 'Comisaría de Minoridad y V. Familiar',
                             ':status' => $u['status'] ?? 'active'
@@ -185,7 +206,7 @@ try {
                 } catch (Exception $e) {}
             }
 
-            echo json_encode($usersList);
+            echo json_encode(array_map('sanitizeUserPhp', $usersList));
             exit();
         }
 
@@ -194,15 +215,30 @@ try {
             $userToSave = $data;
             $currentUsers = readJsonData('users.json', []);
             $found = false;
+            $finalSaved = $userToSave;
             foreach ($currentUsers as &$u) {
                 if ($u['id'] === $userToSave['id']) {
-                    $u = array_merge($u, $userToSave);
+                    $prevPass = (string)($u['password'] ?? '');
+                    $merged = array_merge($u, $userToSave);
+                    $rawPass = isset($userToSave['password']) ? (string)$userToSave['password'] : '';
+                    if ($rawPass === '') {
+                        $merged['password'] = $prevPass;
+                    } elseif (!isHashedPasswordPhp($rawPass)) {
+                        $merged['password'] = password_hash($rawPass, PASSWORD_BCRYPT);
+                    }
+                    $u = $merged;
+                    $finalSaved = $merged;
                     $found = true;
                     break;
                 }
             }
+            unset($u);
             if (!$found) {
-                array_unshift($currentUsers, $userToSave);
+                $rawPass = isset($userToSave['password']) ? (string)$userToSave['password'] : '';
+                if ($rawPass !== '' && !isHashedPasswordPhp($rawPass)) {
+                    $finalSaved['password'] = password_hash($rawPass, PASSWORD_BCRYPT);
+                }
+                array_unshift($currentUsers, $finalSaved);
             }
             writeJsonData('users.json', $currentUsers);
 
@@ -222,20 +258,20 @@ try {
                           status = VALUES(status)
                     ");
                     $stmt->execute([
-                        ':id' => $userToSave['id'],
-                        ':username' => $userToSave['username'] ?? $userToSave['badgeNumber'] ?? '',
-                        ':password' => $userToSave['password'] ?? 'admin123',
-                        ':name' => $userToSave['name'] ?? '',
-                        ':email' => $userToSave['email'] ?? null,
-                        ':role' => $userToSave['role'] ?? 'officer',
-                        ':badge_number' => $userToSave['badgeNumber'] ?? '',
-                        ':department' => $userToSave['department'] ?? 'Comisaría de Minoridad y V. Familiar',
-                        ':status' => $userToSave['status'] ?? 'active'
+                        ':id' => $finalSaved['id'],
+                        ':username' => $finalSaved['username'] ?? $finalSaved['badgeNumber'] ?? '',
+                        ':password' => $finalSaved['password'] ?? '',
+                        ':name' => $finalSaved['name'] ?? '',
+                        ':email' => $finalSaved['email'] ?? null,
+                        ':role' => $finalSaved['role'] ?? 'viewer',
+                        ':badge_number' => $finalSaved['badgeNumber'] ?? '',
+                        ':department' => $finalSaved['department'] ?? 'Comisaría de Minoridad y V. Familiar',
+                        ':status' => $finalSaved['status'] ?? 'active'
                     ]);
                 } catch (Exception $e) {}
             }
 
-            echo json_encode($userToSave);
+            echo json_encode(sanitizeUserPhp($finalSaved));
             exit();
         }
 
@@ -246,6 +282,7 @@ try {
 
     // 3. ELIMINAR USUARIO (DELETE)
     if ($method === 'DELETE') {
+        requireAdminPhp($pdo);
         $userId = getRequestedUserId();
         if (!$userId) {
             http_response_code(400);

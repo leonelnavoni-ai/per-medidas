@@ -10,12 +10,12 @@ import {
   ExternalLink
 } from 'lucide-react';
 
-// Configure worker safely
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+
+// Configure worker locally (no external CDN dependency)
 if (typeof window !== 'undefined') {
   try {
-    if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version || '6.3.289'}/build/pdf.worker.min.mjs`;
-    }
+    pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
   } catch (e) {
     console.warn('Worker configuration note:', e);
   }
@@ -74,8 +74,6 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
 
         const loadingTask = pdfjsLib.getDocument({
           data: new Uint8Array(arrayBuffer),
-          cMapUrl: `https://unpkg.com/pdfjs-dist@${pdfjsLib.version || '6.3.289'}/cmaps/`,
-          cMapPacked: true,
         });
 
         const loadedDoc = await loadingTask.promise;

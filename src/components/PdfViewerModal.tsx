@@ -61,22 +61,21 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
 
     setRotation(0);
     setZoom(100);
+    let createdObjectUrl: string | null = null;
+    let isCancelled = false;
 
-    // 0. If file or its measure has embedded base64, restore authentic local Blob URL immediately
-    const base64Content = file.measureData?.pdfBase64 || file.pdfBase64;
-    if (base64Content) {
-      try {
-        const customBlob = base64ToBlob(base64Content);
-        const blobUrl = URL.createObjectURL(customBlob);
-        setActivePdfUrl(blobUrl);
+    const assignObjectUrl = (blob: Blob) => {
+      createdObjectUrl = URL.createObjectURL(blob);
+      if (!isCancelled) {
+        setActivePdfUrl(createdObjectUrl);
         setIsLoadingPdf(false);
-        return;
-      } catch (e) {
-        console.warn('Could not decode base64 PDF in viewer:', e);
+      } else {
+        URL.revokeObjectURL(createdObjectUrl);
+        createdObjectUrl = null;
       }
-    }
+    };
 
-    // 1. If it has a server PDF URL (/uploads/pdfs/...)
+    // 1. Prefer permanent server PDF URL (/uploads/pdfs/...)
     const serverUrl = file.serverPdfUrl || file.measureData?.serverPdfUrl;
     if (serverUrl) {
       setActivePdfUrl(serverUrl);
@@ -84,23 +83,41 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
       return;
     }
 
-    // 2. If it's already a local Blob URL (starts with blob:)
+    // 2. If file or its measure has valid embedded base64, restore local Blob URL
+    const base64Content = file.measureData?.pdfBase64 || file.pdfBase64;
+    if (base64Content) {
+      try {
+        const customBlob = base64ToBlob(base64Content);
+        if (customBlob.size > 0) {
+          assignObjectUrl(customBlob);
+          return () => {
+            isCancelled = true;
+            if (createdObjectUrl) URL.revokeObjectURL(createdObjectUrl);
+          };
+        }
+      } catch (e) {
+        console.warn('Could not decode base64 PDF in viewer:', e);
+      }
+    }
+
+    // 3. If it's already a local Blob URL (starts with blob:)
     if (file.localBlobUrl && file.localBlobUrl.startsWith('blob:')) {
       setActivePdfUrl(file.localBlobUrl);
       setIsLoadingPdf(false);
       return;
     }
 
-    // 3. If it is a judicial measure record without blob URL, generate standard PDF blob
+    // 4. If it is a judicial measure record without server/blob URL, generate standard PDF blob
     if (file.measureData) {
       const measureBlob = generateJudicialMeasurePdfBlob(file.measureData);
-      const blobUrl = URL.createObjectURL(measureBlob);
-      setActivePdfUrl(blobUrl);
-      setIsLoadingPdf(false);
-      return;
+      assignObjectUrl(measureBlob);
+      return () => {
+        isCancelled = true;
+        if (createdObjectUrl) URL.revokeObjectURL(createdObjectUrl);
+      };
     }
 
-    // 3. If it's a Google Drive file with token
+    // 5. If it's a Google Drive file with token
     if (file.driveId && driveToken) {
       setIsLoadingPdf(true);
       fetch(`https://www.googleapis.com/drive/v3/files/${file.driveId}?alt=media`, {
@@ -113,9 +130,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
           return res.blob();
         })
         .then((blob) => {
-          const blobUrl = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
-          setActivePdfUrl(blobUrl);
-          setIsLoadingPdf(false);
+          assignObjectUrl(new Blob([blob], { type: 'application/pdf' }));
         })
         .catch((err) => {
           console.warn('Fallback to standard PDF generator:', err);
@@ -125,20 +140,23 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
             file.description || 'Documento indexado y protegido en la plataforma.',
             file.modifiedTime.slice(0, 10)
           );
-          setActivePdfUrl(URL.createObjectURL(fallbackBlob));
-          setIsLoadingPdf(false);
+          assignObjectUrl(fallbackBlob);
         });
     } else {
-      // 4. Offline / standard file fallback: create standard in-memory PDF blob
+      // 6. Offline / standard file fallback: create standard in-memory PDF blob
       const fallbackBlob = generateSamplePdfBlob(
         file.name,
         file.category,
         file.description || 'Documento indexado y protegido en la plataforma.',
         file.modifiedTime.slice(0, 10)
       );
-      setActivePdfUrl(URL.createObjectURL(fallbackBlob));
-      setIsLoadingPdf(false);
+      assignObjectUrl(fallbackBlob);
     }
+
+    return () => {
+      isCancelled = true;
+      if (createdObjectUrl) URL.revokeObjectURL(createdObjectUrl);
+    };
   }, [file, driveToken]);
 
   if (!file) return null;
