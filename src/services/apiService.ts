@@ -387,7 +387,7 @@ export class ApiService {
 
   // ---- PERSON IDENTIFICATIONS ----
   static async getVehicles(): Promise<any[]> {
-    const res = await fetch('/api/vehicles', {
+    const res = await fetch('/api/vehicles.php', {
       credentials: 'include',
     });
     if (!res.ok) throw new Error('Error al obtener vehículos');
@@ -395,7 +395,7 @@ export class ApiService {
   }
 
   static async saveVehicle(vehicle: any): Promise<boolean> {
-    const res = await fetch('/api/vehicles', {
+    const res = await fetch('/api/vehicles.php', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
@@ -405,7 +405,7 @@ export class ApiService {
   }
 
   static async deleteVehicle(id: string): Promise<boolean> {
-    const res = await fetch(`/api/vehicles/${encodeURIComponent(id)}`, {
+    const res = await fetch(`/api/vehicles.php?id=${encodeURIComponent(id)}`, {
       method: 'DELETE',
       credentials: 'include',
     });

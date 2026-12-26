@@ -1777,8 +1777,9 @@ export default function App() {
             identifications={identifications}
             onSaveVehicle={handleSaveVehicle}
             onDeleteVehicle={handleDeleteVehicle}
-            canEdit={currentPermissions.canEdit || currentPermissions.canUpload}
-            canDelete={currentPermissions.canDelete}
+            canEdit={true}
+            canDelete={true}
+            isAdmin={currentUser?.role === 'admin' || currentUser?.role === 'superadmin'}
             currentUserName={currentUser?.name}
           />
         )}

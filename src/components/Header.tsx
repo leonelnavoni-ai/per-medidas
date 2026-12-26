@@ -312,6 +312,15 @@ export const Header: React.FC<HeaderProps> = ({
           <UserCheck className="w-4 h-4" />
           <span>ID</span>
         </button>
+        <button
+          onClick={() => setCurrentTab('vehicles')}
+          className={`flex flex-col items-center justify-center gap-0.5 px-2.5 py-1 rounded-xl text-[10px] font-semibold min-w-[54px] cursor-pointer ${
+            currentTab === 'vehicles' ? 'text-blue-400 bg-blue-950/60' : 'text-slate-400'
+          }`}
+        >
+          <Car className="w-4 h-4" />
+          <span>Veh.</span>
+        </button>
         {userPermissions.canManageUsers && (
           <button
             onClick={() => setCurrentTab('admin')}

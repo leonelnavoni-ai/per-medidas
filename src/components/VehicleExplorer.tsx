@@ -22,6 +22,7 @@ interface VehicleExplorerProps {
   onDeleteVehicle: (id: string) => void;
   canEdit?: boolean;
   canDelete?: boolean;
+  isAdmin?: boolean;
   currentUserName?: string;
 }
 
@@ -51,6 +52,7 @@ export const VehicleExplorer: React.FC<VehicleExplorerProps> = ({
   onDeleteVehicle,
   canEdit = true,
   canDelete = true,
+  isAdmin = false,
   currentUserName,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
@@ -317,7 +319,7 @@ export const VehicleExplorer: React.FC<VehicleExplorerProps> = ({
                   </div>
 
                   <div className="flex items-center gap-1">
-                    {canEdit && (
+                    {(isAdmin || (v.createdBy && currentUserName && v.createdBy === currentUserName)) && canEdit && (
                       <button
                         onClick={() => openEdit(v)}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-blue-500/10 transition-colors cursor-pointer"
@@ -326,7 +328,7 @@ export const VehicleExplorer: React.FC<VehicleExplorerProps> = ({
                         <Edit3 className="w-4 h-4" />
                       </button>
                     )}
-                    {canDelete && (
+                    {(isAdmin || (v.createdBy && currentUserName && v.createdBy === currentUserName)) && canDelete && (
                       <button
                         onClick={() => onDeleteVehicle(v.id)}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
